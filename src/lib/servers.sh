@@ -101,12 +101,31 @@ servers_discover() {
                     name=$(jq -r --arg d "$name" '.name // $d' "$meta_file" 2>/dev/null)
                     ver=$(jq -r '.version // "unknown"' "$meta_file" 2>/dev/null)
                     port=$(jq -r '.port // 25565' "$meta_file" 2>/dev/null)
-                elif [ -f "$entry_dir/server.properties" ]; then
-                    ver="properties"
-                    port=$(awk -F= '/^server-port=/{print $2; exit}' "$entry_dir/server.properties")
-                    port="${port:-25565}"
-                elif [ -f "$config_file" ]; then
-                    ver=$(jq -r --arg t "$stype" '.[$t].latest_version // "unknown"' "$config_file" 2>/dev/null)
+                else
+                    # 1. Port from server.properties
+                    if [ -f "$entry_dir/server.properties" ]; then
+                        port=$(awk -F= '/^server-port=/{print $2; exit}' "$entry_dir/server.properties")
+                        port="${port:-25565}"
+                    fi
+
+                    # 2. Detect version from versions/ folder (Vanilla/Fabric 1.18+)
+                    if [ -d "$entry_dir/versions" ]; then
+                        ver=$(find "$entry_dir/versions" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -n 1)
+                    fi
+
+                    # 3. Fallback: read version from latest.log
+                    if [ -z "$ver" ] || [ "$ver" = "unknown" ]; then
+                        if [ -f "$entry_dir/logs/latest.log" ]; then
+                            ver=$(grep -m 1 -oE 'Starting minecraft server version [0-9]+\.[0-9]+(\.[0-9]+)?' "$entry_dir/logs/latest.log" | awk '{print $NF}')
+                        fi
+                    fi
+
+                    # 4. Fallback: read version from jar filename (e.g. fabric-server-mc.1.21.4-...)
+                    if [ -z "$ver" ] || [ "$ver" = "unknown" ]; then
+                        ver=$(find "$entry_dir" -maxdepth 1 -name '*.jar' -printf '%f\n' | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1)
+                    fi
+
+                    ver="${ver:-unknown}"
                 fi
 
                 SRV_NAMES+=("$name")
