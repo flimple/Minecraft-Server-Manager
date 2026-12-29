@@ -3,8 +3,8 @@
 # Reads a single key, arrow sequence, WASD/Vim alias, or Enter.
 # Echoes: UP | DOWN | ENTER | ESC | CHAR
 nav_read_key() {
-    local timeout="${1:-0.05}"
-    local key seq
+    local timeout="${1:-0.25}"
+    local key rest
 
     IFS= read -rsn1 key || {
         printf 'ESC\n'
@@ -12,12 +12,24 @@ nav_read_key() {
     }
 
     if [[ "$key" == $'\x1b' ]]; then
-        IFS= read -rsn2 -t "$timeout" seq || seq=""
-        case "$seq" in
-            '[A'|'OA') printf 'UP\n' ;;
-            '[B'|'OB') printf 'DOWN\n' ;;
-            *)         printf 'ESC\n' ;;
-        esac
+        rest=""
+        IFS= read -rsn1 -t "$timeout" rest || {
+            printf 'ESC\n'
+            return 0
+        }
+        if [[ "$rest" == '[' || "$rest" == 'O' ]]; then
+            local code="" ch
+            while IFS= read -rsn1 -t 0.05 ch; do
+                code+="$ch"
+                [[ "$ch" =~ [A-Za-z~] ]] && break
+            done
+            case "${code: -1}" in
+                A) printf 'UP\n'; return 0 ;;
+                B) printf 'DOWN\n'; return 0 ;;
+                *) printf 'ESC\n'; return 0 ;;
+            esac
+        fi
+        printf 'ESC\n'
         return 0
     fi
 
