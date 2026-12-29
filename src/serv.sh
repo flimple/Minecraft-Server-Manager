@@ -17,8 +17,7 @@ arg3="${3:-false}"
 
 # Setup logic
 if [ "$arg1" = "setup" ]; then
-    cd lib
-    ./stp.sh
+    (cd lib && ./stp.sh)
     exit 0
 fi
 

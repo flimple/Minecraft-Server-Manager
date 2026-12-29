@@ -200,7 +200,7 @@ install_mods() {
         jq -r --arg key "$C_KEY" --arg off "$C_OFF" --argjson cols "$cols" '.hits | to_entries[]
             | (.value.title | gsub("[[:cntrl:]]"; " ")) as $title
             | (.value.description | gsub("[[:cntrl:]]"; " ")) as $text
-            | ("\(.key + 1).  "[0:4]) as $number
+            | (if (.key + 1) < 10 then "  \(.key + 1). " elif (.key + 1) < 100 then " \(.key + 1). " else "\(.key + 1). " end) as $number
             | "\($key)\($number)\($title)\($off)  \($text[0:([$cols - 7 - ($title | length), 0] | max)])"' <<< "$results"
 
         read -r -p "Mod number to install [default: search again] : " choice || return 0

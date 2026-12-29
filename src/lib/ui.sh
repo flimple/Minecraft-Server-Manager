@@ -6,7 +6,8 @@ if [ ! -d "data/" ]; then
 elif [ ! -f "data/ui_desc.dat" ]; then
     echo 1 > "data/ui_desc.dat"
 else
-    descriptions=$(cat "data/ui_desc.dat")
+    descriptions=$(< "data/ui_desc.dat")
+    [[ "$descriptions" =~ ^[01]$ ]] || descriptions=1
 fi
 declare -r CONFIG_FILE="lib/server/nav_config.json"
 
@@ -62,7 +63,7 @@ display_title() {
     title="${1:-MINECRAFT}"
     title="${1^^}"
     printf '%s' "$C_TITLE"
-    figlet -f slant "$title"
+    if command -v figlet >/dev/null 2>&1; then figlet -f slant "$title"; else echo "$title"; fi
     printf '%s' "$C_OFF"
     return 0
 }
@@ -71,7 +72,7 @@ display_sub_title(){
     local sub="$1"
     sub="${1:-Server Management}"
     printf '%s' "$C_TITLE"
-    figlet -f small "$sub"
+    if command -v figlet >/dev/null 2>&1; then figlet -f small "$sub"; else echo "$sub"; fi
     printf '%s' "$C_OFF"
     return 0
 }
@@ -95,6 +96,7 @@ declare -A nav_commands=(
     ["desc"]=toggle_desc
     ["descriptions"]=toggle_desc
     ["mods"]=install_mods
+    ["create"]=create_server_menu
 )
 declare -r nav_commands
 
