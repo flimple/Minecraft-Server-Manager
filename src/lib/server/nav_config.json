@@ -28,8 +28,8 @@
             },
             "exit" : {
                 "display" : "4. exit",
-                "name" : "Servers button",
-                "description" : "Go to the servers management tab.",
+                "name" : "Exit button",
+                "description" : "Close the app.",
                 "abrv" : [ "ex", "cancel", "4" ]
             },
             "refresh" : {
@@ -70,7 +70,7 @@
                 "abrv" : [ "d", "3" ]
             },
             "stop-all" : {
-                "display" : "1. stop-all",
+                "display" : "4. stop-all",
                 "name" : "Stop all servers button",
                 "description" : "Stop all the servers that are open.",
                 "abrv" : [ "stp-a", "4" ]

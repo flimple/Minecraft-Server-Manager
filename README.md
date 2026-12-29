@@ -24,7 +24,7 @@ Shell (Bash)
 
 ## Installation
 
-Requires Ubuntu 24.04 or newer (the menus need `jq` 1.7+).
+Requires Ubuntu 22.04 or newer.
 
 ```bash
 sudo apt update && sudo apt install git jq

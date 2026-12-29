@@ -42,7 +42,7 @@ modrinth_resolve() {
         [ -n "${seen[$project]}" ] && continue
 
         if [ "$project" = "-" ] && [ "$pinned" = "-" ]; then
-            echo "Warning : '$file_name' is required but is not on Modrinth, install it manually." >&2
+            echo "${C_ERR}Warning : '$file_name' is required but is not on Modrinth, install it manually.${C_OFF}" >&2
             continue
         fi
 
@@ -56,7 +56,7 @@ modrinth_resolve() {
             version=$(modrinth_best_version "$loader" "$mc_version" "$project")
         fi
         if [ -z "$version" ]; then
-            echo "Could not get a $loader $mc_version version of the project '$project' (version '$pinned')." >&2
+            echo "${C_ERR}Could not get a $loader $mc_version version of the project '$project' (version '$pinned').${C_OFF}" >&2
             return 1
         fi
 
@@ -107,7 +107,7 @@ modrinth_install() (
         IFS=$'\t' read -r id date name url hash < <(jq -r '((.files | map(select(.primary)) + .)[0]) as $f
             | [.project_id, .date_published, $f.filename, $f.url, $f.hashes.sha512] | @tsv' <<< "$version")
         if [[ "$name" != *.jar || "$name" == */* || "$name" == .* || "$url" != https://cdn.modrinth.com/* || -z "$hash" ]]; then
-            echo "Modrinth returned an unexpected file ($name). Nothing was installed."
+            echo "${C_ERR}Modrinth returned an unexpected file ($name). Nothing was installed.${C_OFF}"
             return 1
         fi
         old="${installed_jar[$id]}"
@@ -117,11 +117,11 @@ modrinth_install() (
         fi
         # Same file name, but not a file that Modrinth knows.
         [ -z "$old" ] && [ -e "$mods_dir/$name" ] && old="$mods_dir/$name"
-        echo "  + $name${old:+ (replaces ${old##*/})}"
+        echo "  ${C_OK}+${C_OFF} $name${old:+ (replaces ${old##*/})}"
         names+=("$name") urls+=("$url") hashes+=("$hash") old_jars+=("$old")
     done
     if (( ${#names[@]} == 0 )); then
-        echo "Everything is already up to date."
+        echo "${C_OK}Everything is already up to date.${C_OFF}"
         return 0
     fi
 
@@ -136,7 +136,7 @@ modrinth_install() (
         echo "Downloading ${names[i]}.."
         if ! modrinth_download "${urls[i]}" "$tmp_dir/${names[i]}" ||
             [ "$(sha512sum < "$tmp_dir/${names[i]}" | cut -d' ' -f1)" != "${hashes[i]}" ]; then
-            echo "The download of ${names[i]} failed. Nothing was installed."
+            echo "${C_ERR}The download of ${names[i]} failed. Nothing was installed.${C_OFF}"
             return 1
         fi
     done
@@ -147,16 +147,19 @@ modrinth_install() (
         fi
         mv "$tmp_dir/${names[i]}" "$mods_dir/${names[i]}" || return 1
     done
-    echo "Installed ${#names[@]} file(s) in $mods_dir. Restart the server to load them."
+    echo "${C_OK}Installed ${#names[@]} file(s) in $mods_dir. Restart the server to load them.${C_OFF}"
 )
 
 install_mods() {
     local server_dir loader mc_version default_version query results count choice
+    local -i cols
+
+    display_sub_title "Mods"
 
     read -e -r -p "Server folder (the one containing the server jar) : " server_dir || return 0
     server_dir="${server_dir/#\~/$HOME}"
     if [ -z "$server_dir" ] || [ ! -d "$server_dir" ]; then
-        echo "This server folder doesn't exist."
+        echo "${C_ERR}This server folder doesn't exist.${C_OFF}"
         return 0
     fi
 
@@ -164,7 +167,7 @@ install_mods() {
     loader="${loader:-fabric}"
     loader="${loader,,}"
     if [ "$loader" != "fabric" ] && [ "$loader" != "forge" ]; then
-        echo "Only fabric and forge servers can load mods."
+        echo "${C_ERR}Only fabric and forge servers can load mods.${C_OFF}"
         return 0
     fi
 
@@ -172,7 +175,7 @@ install_mods() {
     read -r -p "Minecraft version [default: $default_version] : " mc_version || return 0
     mc_version="${mc_version:-$default_version}"
     if [[ ! "$mc_version" =~ ^[A-Za-z0-9._-]+$ ]]; then
-        echo "This is not a valid minecraft version."
+        echo "${C_ERR}This is not a valid minecraft version.${C_OFF}"
         return 0
     fi
 
@@ -183,7 +186,7 @@ install_mods() {
             return 0
         fi
         if ! results=$(modrinth_search "$loader" "$mc_version" "$query"); then
-            echo "Could not reach Modrinth."
+            echo "${C_ERR}Could not reach Modrinth.${C_OFF}"
             continue
         fi
         count=$(jq '.hits | length' <<< "$results")
@@ -191,12 +194,19 @@ install_mods() {
             echo "No $loader $mc_version server mod matches this search."
             continue
         fi
-        jq -r '.hits | to_entries[] | "\(.key + 1). \(.value.title) - \(.value.description)" | gsub("[[:cntrl:]]"; " ")' <<< "$results"
+        cols=$(tput cols 2>/dev/null)
+        (( cols == 0 )) && cols=80
+        # One line per mod, the description is cut to fit the terminal.
+        jq -r --arg key "$C_KEY" --arg off "$C_OFF" --argjson cols "$cols" '.hits | to_entries[]
+            | (.value.title | gsub("[[:cntrl:]]"; " ")) as $title
+            | (.value.description | gsub("[[:cntrl:]]"; " ")) as $text
+            | ("\(.key + 1).  "[0:4]) as $number
+            | "\($key)\($number)\($title)\($off)  \($text[0:([$cols - 7 - ($title | length), 0] | max)])"' <<< "$results"
 
         read -r -p "Mod number to install [default: search again] : " choice || return 0
         [ -z "$choice" ] && continue
         if [[ ! "$choice" =~ ^[1-9][0-9]?$ ]] || (( choice > count )); then
-            echo "This is not one of the listed numbers."
+            echo "${C_ERR}This is not one of the listed numbers.${C_OFF}"
             continue
         fi
         modrinth_install "$server_dir" "$loader" "$mc_version" "$(jq -r --argjson i "$choice" '.hits[$i - 1].project_id' <<< "$results")"
