@@ -56,23 +56,19 @@ create_server_menu() {
         return 1
     fi
 
-    echo "${C_KEY}Available server types:${C_OFF}"
-    local i
+    local -a type_labels=()
+    local i t v
     for i in "${!server_types[@]}"; do
-        local t="${server_types[$i]}"
-        local v
+        t="${server_types[$i]}"
         v=$(jq -r --arg k "$t" '.[$k].latest_version // "latest"' "$config_file")
-        printf '  %d) %s (default version: %s)\n' "$((i + 1))" "$t" "$v"
+        type_labels+=("$t (default version: $v)")
     done
 
-    read -r -p "Select server type [1-${#server_types[@]} or name, blank to cancel] : " type_choice || return 0
-    [ -z "$type_choice" ] && { echo "Cancelled."; return 0; }
-
-    if [[ "$type_choice" =~ ^[0-9]+$ ]] && (( type_choice >= 1 && type_choice <= ${#server_types[@]} )); then
-        server_type="${server_types[$((type_choice - 1))]}"
-    else
-        server_type="${type_choice,,}"
+    if ! nav_pick_list "Select server type:" "${#type_labels[@]}" -- "${type_labels[@]}"; then
+        echo "Cancelled."
+        return 0
     fi
+    server_type="${server_types[$NAV_PICK_INDEX]}"
 
     if ! jq -e --arg k "$server_type" 'has($k)' "$config_file" >/dev/null 2>&1; then
         echo "${C_ERR}Unknown server type '$server_type'.${C_OFF}"
