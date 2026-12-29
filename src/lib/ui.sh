@@ -97,6 +97,7 @@ declare -A nav_commands=(
     ["descriptions"]=toggle_desc
     ["mods"]=install_mods
     ["create"]=create_server_menu
+    ["open"]=open_server_menu
 )
 declare -r nav_commands
 

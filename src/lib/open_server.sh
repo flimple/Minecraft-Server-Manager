@@ -1,0 +1,265 @@
+#!/bin/bash
+
+_open_srv_pid_file() {
+    local srv_dir="$1"
+    printf '%s/.msm.pid\n' "$srv_dir"
+}
+
+_open_srv_session_name() {
+    local srv_name="$1"
+    local clean
+    clean=$(printf '%s' "$srv_name" | tr -cs 'A-Za-z0-9_-' '_')
+    printf 'msm_%s\n' "$clean"
+}
+
+_open_srv_is_running() {
+    local srv_dir="$1" srv_name="$2" session pid_file pid
+
+    session=$(_open_srv_session_name "$srv_name")
+    if command -v tmux >/dev/null 2>&1 && tmux has-session -t "$session" 2>/dev/null; then
+        return 0
+    fi
+    if command -v screen >/dev/null 2>&1 && screen -ls 2>/dev/null | grep -q "[[:space:]]${session}[[:space:]]"; then
+        return 0
+    fi
+
+    pid_file=$(_open_srv_pid_file "$srv_dir")
+    if [ -f "$pid_file" ]; then
+        pid=$(< "$pid_file")
+        if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+_open_srv_find_jar() {
+    local srv_dir="$1"
+    local candidate
+
+    for candidate in "$srv_dir/server.jar" "$srv_dir/fabric-server-launch.jar" "$srv_dir/run.jar"; do
+        if [ -f "$candidate" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+
+    candidate=$(find "$srv_dir" -maxdepth 1 -name '*.jar' ! -name '*installer*' 2>/dev/null | head -n 1)
+    [ -n "$candidate" ] && printf '%s\n' "$candidate"
+}
+
+_open_srv_start() {
+    local srv_dir="$1" srv_name="$2" ram_mb="$3"
+    local jar session log_file cmd
+
+    if _open_srv_is_running "$srv_dir" "$srv_name"; then
+        echo "${C_KEY}$srv_name is already running.${C_OFF}"
+        return 0
+    fi
+
+    if ! command -v java >/dev/null 2>&1; then
+        echo "${C_ERR}Java is not installed or not in PATH.${C_OFF}"
+        return 1
+    fi
+
+    if [ -f "$srv_dir/eula.txt" ] && ! grep -qE '^eula=true\s*$' "$srv_dir/eula.txt"; then
+        echo "${C_ERR}eula.txt is not set to true in $srv_dir.${C_OFF}"
+        read -r -p "Accept EULA now? (y/N) : " ans || return 1
+        [ "${ans,,}" = "y" ] && printf 'eula=true\n' > "$srv_dir/eula.txt" || return 1
+    fi
+
+    mkdir -p "$srv_dir/logs"
+    log_file="$srv_dir/logs/latest-wrapper.log"
+    session=$(_open_srv_session_name "$srv_name")
+
+    if [ -x "$srv_dir/run.sh" ]; then
+        cmd="cd $(printf '%q' "$srv_dir") && exec ./run.sh"
+    else
+        jar=$(_open_srv_find_jar "$srv_dir")
+        if [ -z "$jar" ]; then
+            echo "${C_ERR}No server .jar (or run.sh) found in $srv_dir.${C_OFF}"
+            return 1
+        fi
+        cmd="cd $(printf '%q' "$srv_dir") && exec java -Xms${ram_mb}M -Xmx${ram_mb}M -jar $(printf '%q' "$jar") nogui"
+    fi
+
+    if command -v tmux >/dev/null 2>&1; then
+        tmux new-session -d -s "$session" "$cmd"
+        echo "${C_OK}Started '$srv_name' in tmux session '$session'.${C_OFF}"
+    elif command -v screen >/dev/null 2>&1; then
+        screen -dmS "$session" bash -lc "$cmd"
+        echo "${C_OK}Started '$srv_name' in screen session '$session'.${C_OFF}"
+    else
+        nohup bash -lc "$cmd" >> "$log_file" 2>&1 &
+        echo "$!" > "$(_open_srv_pid_file "$srv_dir")"
+        echo "${C_OK}Started '$srv_name' in background (PID $!).${C_OFF}"
+    fi
+}
+
+_open_srv_stop() {
+    local srv_dir="$1" srv_name="$2"
+    local session pid_file pid
+
+    if ! _open_srv_is_running "$srv_dir" "$srv_name"; then
+        echo "${C_KEY}$srv_name is not running.${C_OFF}"
+        return 0
+    fi
+
+    session=$(_open_srv_session_name "$srv_name")
+    if command -v tmux >/dev/null 2>&1 && tmux has-session -t "$session" 2>/dev/null; then
+        tmux send-keys -t "$session" "stop" Enter
+        echo "${C_OK}Sent 'stop' to tmux session '$session'.${C_OFF}"
+        return 0
+    fi
+    if command -v screen >/dev/null 2>&1 && screen -ls 2>/dev/null | grep -q "[[:space:]]${session}[[:space:]]"; then
+        screen -S "$session" -X stuff "stop$(printf '\r')"
+        echo "${C_OK}Sent 'stop' to screen session '$session'.${C_OFF}"
+        return 0
+    fi
+
+    pid_file=$(_open_srv_pid_file "$srv_dir")
+    if [ -f "$pid_file" ]; then
+        pid=$(< "$pid_file")
+        kill "$pid" 2>/dev/null && rm -f "$pid_file"
+        echo "${C_OK}Stopped process $pid.${C_OFF}"
+    fi
+}
+
+_open_srv_send_cmd() {
+    local srv_name="$1" line
+    local session
+    session=$(_open_srv_session_name "$srv_name")
+
+    read -r -p "Console command (without leading /) : " line || return 0
+    [ -z "$line" ] && return 0
+
+    if command -v tmux >/dev/null 2>&1 && tmux has-session -t "$session" 2>/dev/null; then
+        tmux send-keys -t "$session" "$line" Enter
+        echo "${C_OK}Sent command.${C_OFF}"
+    elif command -v screen >/dev/null 2>&1 && screen -ls 2>/dev/null | grep -q "[[:space:]]${session}[[:space:]]"; then
+        screen -S "$session" -X stuff "$line$(printf '\r')"
+        echo "${C_OK}Sent command.${C_OFF}"
+    else
+        echo "${C_ERR}Interactive console requires a running tmux or screen session.${C_OFF}"
+    fi
+}
+
+_open_srv_edit_prop() {
+    local props_file="$1" key val tmp_file
+
+    if [ ! -f "$props_file" ]; then
+        echo "${C_ERR}server.properties not found at $props_file.${C_OFF}"
+        return 1
+    fi
+
+    read -r -p "Property key (e.g. motd, max-players, online-mode) : " key || return 0
+    [[ "$key" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "${C_ERR}Invalid key.${C_OFF}"; return 1; }
+    read -r -p "New value for $key : " val || return 0
+
+    tmp_file=$(mktemp) || return 1
+    awk -v k="$key" -v v="$val" '
+        BEGIN { updated = 0 }
+        $0 ~ ("^" k "=") { print k "=" v; updated = 1; next }
+        { print }
+        END { if (!updated) print k "=" v }
+    ' "$props_file" > "$tmp_file" && mv "$tmp_file" "$props_file"
+    echo "${C_OK}Updated $key in server.properties.${C_OFF}"
+}
+
+open_server_menu() {
+    local srv_name srv_type srv_version srv_port srv_dir ram_mb meta_file action status_label
+
+    display_sub_title "Open Server"
+
+    if ! declare -F servers_select >/dev/null 2>&1; then
+        echo "${C_ERR}servers_select is not loaded. Source lib/servers.sh in lib/init.sh.${C_OFF}"
+        return 1
+    fi
+
+    servers_select || { clear; return 0; }
+
+    srv_name="$SRV_SEL_NAME"
+    srv_type="$SRV_SEL_TYPE"
+    srv_version="$SRV_SEL_VERSION"
+    srv_port="$SRV_SEL_PORT"
+    srv_dir="$SRV_SEL_DIR"
+    ram_mb="4096"
+    meta_file="$srv_dir/server.meta.json"
+    if [ -f "$meta_file" ] && command -v jq >/dev/null 2>&1; then
+        ram_mb=$(jq -r '.ram_mb // 4096' "$meta_file" 2>/dev/null)
+    fi
+
+    while true; do
+        clear
+        display_sub_title "$srv_name"
+        if _open_srv_is_running "$srv_dir" "$srv_name"; then
+            status_label="${C_OK}RUNNING${C_OFF}"
+        else
+            status_label="${C_ERR}STOPPED${C_OFF}"
+        fi
+
+        open_box
+        box_row "status" "$status_label"
+        box_row "type/ver" "$srv_type $srv_version (RAM ${ram_mb}M, :$srv_port)"
+        box_row "path" "$srv_dir"
+        close_box
+
+        echo "  ${C_KEY}1.${C_OFF} start        ${C_KEY}2.${C_OFF} stop         ${C_KEY}3.${C_OFF} restart"
+        echo "  ${C_KEY}4.${C_OFF} console cmd  ${C_KEY}5.${C_OFF} tail logs    ${C_KEY}6.${C_OFF} edit prop"
+        echo "  ${C_KEY}7.${C_OFF} mods         ${C_KEY}0.${C_OFF} back"
+        echo ""
+
+        read -r -p "Action [default: refresh] : " action || return 0
+        action="${action,,}"
+
+        case "$action" in
+            ""|"r"|"refresh")
+                continue
+                ;;
+            "0"|"b"|"back"|"exit")
+                clear
+                return 0
+                ;;
+            "1"|"start")
+                _open_srv_start "$srv_dir" "$srv_name" "$ram_mb"
+                ;;
+            "2"|"stop")
+                _open_srv_stop "$srv_dir" "$srv_name"
+                ;;
+            "3"|"restart")
+                _open_srv_stop "$srv_dir" "$srv_name"
+                sleep 2
+                _open_srv_start "$srv_dir" "$srv_name" "$ram_mb"
+                ;;
+            "4"|"cmd"|"console")
+                _open_srv_send_cmd "$srv_name"
+                ;;
+            "5"|"logs"|"log")
+                if [ -f "$srv_dir/logs/latest.log" ]; then
+                    tail -n 30 "$srv_dir/logs/latest.log"
+                else
+                    echo "${C_ERR}No logs/latest.log found yet.${C_OFF}"
+                fi
+                ;;
+            "6"|"prop"|"props")
+                _open_srv_edit_prop "$srv_dir/server.properties"
+                ;;
+            "7"|"mods")
+                if [ "$srv_type" != "fabric" ] && [ "$srv_type" != "forge" ]; then
+                    echo "${C_ERR}$srv_type servers do not support mods.${C_OFF}"
+                elif declare -F modrinth_install >/dev/null 2>&1; then
+                    local slug
+                    read -r -p "Modrinth slug or project ID : " slug || continue
+                    [ -n "$slug" ] && modrinth_install "$srv_dir" "$srv_type" "$srv_version" "$slug"
+                else
+                    echo "${C_ERR}modrinth_install is not loaded.${C_OFF}"
+                fi
+                ;;
+            *)
+                echo "${C_ERR}Unknown action '$action'.${C_OFF}"
+                ;;
+        esac
+
+        read -r -p "Press Enter to continue..." _ || return 0
+    done
+}
