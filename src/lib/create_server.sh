@@ -1,5 +1,3 @@
-Bash
-
 #!/bin/bash
 
 # Resolves the root directory holding servers/, backups/, temp/, and data/.
