@@ -14,11 +14,11 @@ modrinth_download() {
 }
 
 modrinth_search() {
-    local loader="$1" mc_version="$2" query="$3"
+    local loader="$1" mc_version="$2" query="$3" limit="${4:-20}"
     modrinth_request search -G \
         --data-urlencode "query=$query" \
         --data-urlencode "facets=[[\"project_type:mod\"],[\"categories:$loader\"],[\"versions:$mc_version\"],[\"server_side:required\",\"server_side:optional\"]]" \
-        --data-urlencode "limit=10"
+        --data-urlencode "limit=$limit"
 }
 
 # Prints the newest compatible version, preferring stable releases over betas.
@@ -30,7 +30,7 @@ modrinth_best_version() {
         jq -ce '(map(select(.version_type == "release")) + .)[0] // empty'
 }
 
-# Prints one version per line : the mod itself, then every required dependency.
+# Prints one version JSON per line: the mod itself, then every required dependency.
 modrinth_resolve() {
     local loader="$1" mc_version="$2" project pinned file_name version
     local queue=("$3 - -")
@@ -49,9 +49,8 @@ modrinth_resolve() {
         version=""
         if [ "$pinned" != "-" ]; then
             version=$(modrinth_request "version/$pinned" | jq -ce --arg l "$loader" --arg v "$mc_version" \
-                'select((.loaders | index($l)) and (.game_versions | index($v)))')
+                'select((.loaders | index($l)) and (.game_versions | index($v)))' 2>/dev/null)
         fi
-        # Authors often pin a build made for another game version.
         if [ -z "$version" ] && [ "$project" != "-" ]; then
             version=$(modrinth_best_version "$loader" "$mc_version" "$project")
         fi
@@ -70,12 +69,157 @@ modrinth_resolve() {
     done
 }
 
+# Reads a single key/arrow/WASD/Enter event.
+# Echoes: UP | DOWN | ENTER | ESC | CHAR
+_mods_read_key() {
+    local key seq
+    IFS= read -rsn1 key || { printf 'ESC\n'; return 0; }
+
+    if [[ "$key" == $'\x1b' ]]; then
+        IFS= read -rsn2 -t 0.05 seq || seq=""
+        case "$seq" in
+            '[A'|'OA') printf 'UP\n' ;;
+            '[B'|'OB') printf 'DOWN\n' ;;
+            *)         printf 'ESC\n' ;;
+        esac
+        return 0
+    fi
+
+    case "$key" in
+        ''|$'\n'|$'\r') printf 'ENTER\n' ;;
+        'w'|'W'|'k'|'K') printf 'UP\n' ;;
+        's'|'S'|'j'|'J') printf 'DOWN\n' ;;
+        'q'|'Q')         printf 'ESC\n' ;;
+        *)               printf '%s\n' "$key" ;;
+    esac
+}
+
+_mods_render_server_box() {
+    local srv_name="$1" loader="$2" mc_version="$3" srv_dir="$4" srv_port="${5:-}"
+    local info="${loader} ${mc_version}"
+    [ -n "$srv_port" ] && info="${info} (:${srv_port})"
+
+    open_box
+    box_row "server" "$srv_name"
+    box_row "loader/ver" "$info"
+    box_row "path" "$srv_dir"
+    close_box
+}
+
+# Interactive list selector using arrow keys or WASD + Enter.
+# Sets MOD_PICK_ID, MOD_PICK_TITLE, MOD_PICK_SLUG. Returns 0 on select, 1 on cancel/re-search.
+_mods_pick_result() {
+    local results_json="$1" srv_name="$2" loader="$3" mc_version="$4" srv_dir="$5" query="$6" srv_port="$7"
+    local -a ids=() titles=() slugs=() descs=()
+    local -i count idx=0 top=0 visible=12 cols key_rc
+    local key
+
+    mapfile -t ids    < <(jq -r '.hits[].project_id' <<< "$results_json")
+    mapfile -t slugs  < <(jq -r '.hits[].slug // ""' <<< "$results_json")
+    mapfile -t titles < <(jq -r '.hits[].title | gsub("[[:cntrl:]]"; " ")' <<< "$results_json")
+    mapfile -t descs  < <(jq -r '.hits[].description | gsub("[[:cntrl:]]"; " ")' <<< "$results_json")
+    count=${#ids[@]}
+    (( count == 0 )) && return 1
+
+    while true; do
+        clear
+        display_sub_title "Mods"
+        _mods_render_server_box "$srv_name" "$loader" "$mc_version" "$srv_dir" "$srv_port"
+        printf '  %sSearch:%s %s  (%d results)\n\n' "$C_KEY" "$C_OFF" "$query" "$count"
+
+        cols=$(tput cols 2>/dev/null)
+        (( cols == 0 )) && cols=80
+
+        if (( idx < top )); then
+            top=$idx
+        elif (( idx >= top + visible )); then
+            top=$((idx - visible + 1))
+        fi
+        local end=$((top + visible))
+        (( end > count )) && end=$count
+
+        local i marker line_title line_desc max_desc
+        for (( i = top; i < end; i++ )); do
+            max_desc=$((cols - 14 - ${#titles[i]}))
+            (( max_desc < 10 )) && max_desc=10
+            line_desc="${descs[i]:0:max_desc}"
+            if (( i == idx )); then
+                printf '  %s> %2d. %s%s  %s\n' "$C_OK" "$((i + 1))" "${titles[i]}" "$C_OFF" "$line_desc"
+            else
+                printf '    %s%2d.%s %s  %s\n' "$C_KEY" "$((i + 1))" "$C_OFF" "${titles[i]}" "$line_desc"
+            fi
+        done
+
+        printf '\n  %s[↑/↓ or W/S]%s move   %s[Enter]%s inspect & dependencies   %s[Esc/Q]%s new search\n' \
+            "$C_KEY" "$C_OFF" "$C_KEY" "$C_OFF" "$C_KEY" "$C_OFF"
+
+        key=$(_mods_read_key)
+        case "$key" in
+            UP)
+                if (( idx > 0 )); then ((idx--)); else idx=$((count - 1)); fi
+                ;;
+            DOWN)
+                if (( idx < count - 1 )); then ((idx++)); else idx=0; fi
+                ;;
+            ENTER)
+                MOD_PICK_ID="${ids[idx]}"
+                MOD_PICK_TITLE="${titles[idx]}"
+                MOD_PICK_SLUG="${slugs[idx]}"
+                return 0
+                ;;
+            ESC)
+                return 1
+                ;;
+        esac
+    done
+}
+
+# Yes/No selector using arrow keys or WASD + Enter (also supports y/n).
+# Returns 0 for Yes, 1 for No.
+_mods_confirm_yn() {
+    local -i choice=0 # 0 = Yes, 1 = No
+    local key
+
+    while true; do
+        if (( choice == 0 )); then
+            printf '\r  Install mod & dependencies?   %s[ Yes ]%s    No     (↑/↓ or W/S + Enter, y/n)' "$C_OK" "$C_OFF"
+        else
+            printf '\r  Install mod & dependencies?     Yes     %s[ No ]%s   (↑/↓ or W/S + Enter, y/n)' "$C_ERR" "$C_OFF"
+        fi
+
+        key=$(_mods_read_key)
+        case "$key" in
+            UP|DOWN)
+                choice=$((!choice))
+                ;;
+            ENTER)
+                echo ""
+                return $choice
+                ;;
+            'y'|'Y')
+                echo ""
+                return 0
+                ;;
+            'n'|'N'|ESC)
+                echo ""
+                return 1
+                ;;
+        esac
+    done
+}
+
 # Runs in a subshell so that the trap always removes the partial downloads.
 modrinth_install() (
     server_dir="$1" loader="$2" mc_version="$3" project="$4"
+    srv_name="${5:-${server_dir##*/}}"
+    srv_port="${6:-}"
     mods_dir="$server_dir/mods"
 
-    echo "Resolving the mod and its dependencies.."
+    clear
+    display_sub_title "Review Mod"
+    _mods_render_server_box "$srv_name" "$loader" "$mc_version" "$server_dir" "$srv_port"
+    echo "  Resolving mod and required dependencies..."
+
     resolved=$(modrinth_resolve "$loader" "$mc_version" "$project") || return 1
     mapfile -t versions <<< "$resolved"
 
@@ -83,7 +227,7 @@ modrinth_install() (
     tmp_dir=$(mktemp -d "$mods_dir/.msm.XXXXXX") || return 1
     trap 'rm -rf "$tmp_dir"' EXIT
 
-    # Identify the installed jars by hash, two versions of one mod can stop the server from starting.
+    # Identify installed jars by SHA-512 hash.
     declare -A installed_jar=() installed_date=() installed_ok=() jar_hash=()
     for jar in "$mods_dir"/*.jar; do
         [ -f "$jar" ] || continue
@@ -92,7 +236,7 @@ modrinth_install() (
     done
     if (( ${#jar_hash[@]} )); then
         printf '%s\n' "${jar_hash[@]}" | jq -Rn '{algorithm: "sha512", hashes: [inputs]}' > "$tmp_dir/hashes.json"
-        known=$(modrinth_request version_files -H 'Content-Type: application/json' --data-binary "@$tmp_dir/hashes.json") || return 1
+        known=$(modrinth_request version_files -H 'Content-Type: application/json' --data-binary "@$tmp_dir/hashes.json" 2>/dev/null) || known="{}"
         for jar in "${!jar_hash[@]}"; do
             IFS=$'\t' read -r id date ok < <(jq -r --arg h "${jar_hash[$jar]}" --arg l "$loader" --arg v "$mc_version" '.[$h] // empty
                 | [.project_id, .date_published, ((.loaders | index($l)) != null and (.game_versions | index($v)) != null)] | @tsv' <<< "$known") || continue
@@ -102,38 +246,62 @@ modrinth_install() (
         done
     fi
 
-    names=() urls=() hashes=() old_jars=()
+    names=() urls=() hashes=() old_jars=() dep_lines=()
+    local v_idx=0
     for version in "${versions[@]}"; do
-        IFS=$'\t' read -r id date name url hash < <(jq -r '((.files | map(select(.primary)) + .)[0]) as $f
-            | [.project_id, .date_published, $f.filename, $f.url, $f.hashes.sha512] | @tsv' <<< "$version")
+        IFS=$'\t' read -r id date name url hash ver_num < <(jq -r '((.files | map(select(.primary)) + .)[0]) as $f
+            | [.project_id, .date_published, $f.filename, $f.url, $f.hashes.sha512, (.version_number // "")] | @tsv' <<< "$version")
         if [[ "$name" != *.jar || "$name" == */* || "$name" == .* || "$url" != https://cdn.modrinth.com/* || -z "$hash" ]]; then
             echo "${C_ERR}Modrinth returned an unexpected file ($name). Nothing was installed.${C_OFF}"
             return 1
         fi
+
         old="${installed_jar[$id]}"
+        status="new"
         if [ -n "$old" ] && [ "${installed_ok[$id]}" = "true" ] && [[ ! "${installed_date[$id]}" < "$date" ]]; then
-            echo "  = ${old##*/} (already installed)"
-            continue
+            status="up-to-date"
+        else
+            [ -z "$old" ] && [ -e "$mods_dir/$name" ] && old="$mods_dir/$name"
+            [ -n "$old" ] && status="replaces ${old##*/}"
+            names+=("$name") urls+=("$url") hashes+=("$hash") old_jars+=("$old")
         fi
-        # Same file name, but not a file that Modrinth knows.
-        [ -z "$old" ] && [ -e "$mods_dir/$name" ] && old="$mods_dir/$name"
-        echo "  ${C_OK}+${C_OFF} $name${old:+ (replaces ${old##*/})}"
-        names+=("$name") urls+=("$url") hashes+=("$hash") old_jars+=("$old")
+
+        if (( v_idx == 0 )); then
+            main_line="$name ($ver_num) [$status]"
+        else
+            dep_lines+=("$name ($ver_num) [$status]")
+        fi
+        ((v_idx++))
     done
+
+    clear
+    display_sub_title "Review Mod"
+    _mods_render_server_box "$srv_name" "$loader" "$mc_version" "$server_dir" "$srv_port"
+    echo "  ${C_KEY}Selected mod:${C_OFF} $main_line"
+    echo "  ${C_KEY}Required dependencies (${#dep_lines[@]}):${C_OFF}"
+    if (( ${#dep_lines[@]} == 0 )); then
+        echo "    (none)"
+    else
+        local d
+        for d in "${dep_lines[@]}"; do
+            echo "    - $d"
+        done
+    fi
+    echo ""
+
     if (( ${#names[@]} == 0 )); then
         echo "${C_OK}Everything is already up to date.${C_OFF}"
         return 0
     fi
 
-    read -r -p "Install the files marked with + ? (y/n) [default: no] : " confirmation
-    if [ "${confirmation,,}" != "y" ]; then
+    if ! _mods_confirm_yn; then
         echo "Installation cancelled."
         return 0
     fi
 
-    # Everything is downloaded and verified before the mods folder is touched.
+    # Download and verify SHA-512 before mutating mods/.
     for i in "${!names[@]}"; do
-        echo "Downloading ${names[i]}.."
+        echo "Downloading ${names[i]}..."
         if ! modrinth_download "${urls[i]}" "$tmp_dir/${names[i]}" ||
             [ "$(sha512sum < "$tmp_dir/${names[i]}" | cut -d' ' -f1)" != "${hashes[i]}" ]; then
             echo "${C_ERR}The download of ${names[i]} failed. Nothing was installed.${C_OFF}"
@@ -150,81 +318,82 @@ modrinth_install() (
     echo "${C_OK}Installed ${#names[@]} file(s) in $mods_dir. Restart the server to load them.${C_OFF}"
 )
 
+# Usage: install_mods [server_dir] [loader] [mc_version] [server_name] [server_port]
 install_mods() {
-    local server_dir="" loader="" mc_version="" default_version query results count choice
-    local -i cols sel_rc
+    local server_dir="${1:-}" loader="${2:-}" mc_version="${3:-}"
+    local srv_name="${4:-}" srv_port="${5:-}"
+    local default_version query results count sel_rc
     local config_file="lib/server/servers_config.json"
 
     display_sub_title "Mods"
 
-    servers_select --allow-custom --require-mods
-    sel_rc=$?
-    case "$sel_rc" in
-        0)
-            server_dir="$SRV_SEL_DIR"
-            loader="$SRV_SEL_TYPE"
-            mc_version="$SRV_SEL_VERSION"
-            echo "${C_OK}Selected:${C_OFF} $SRV_SEL_NAME ($loader $mc_version) at $server_dir"
-            ;;
-        2)
-            read -e -r -p "Server folder (the one containing the server jar) : " server_dir || return 0
-            server_dir="${server_dir/#\~/$HOME}"
-            if [ -z "$server_dir" ] || [ ! -d "$server_dir" ]; then
-                echo "${C_ERR}This server folder doesn't exist.${C_OFF}"
-                return 0
-            fi
+    if [ -z "$server_dir" ]; then
+        if declare -F servers_select >/dev/null 2>&1; then
+            servers_select --allow-custom --require-mods
+            sel_rc=$?
+            case "$sel_rc" in
+                0)
+                    server_dir="$SRV_SEL_DIR"
+                    loader="$SRV_SEL_TYPE"
+                    mc_version="$SRV_SEL_VERSION"
+                    srv_name="$SRV_SEL_NAME"
+                    srv_port="$SRV_SEL_PORT"
+                    ;;
+                2)
+                    read -e -r -p "Server folder (containing the server jar) : " server_dir || return 0
+                    server_dir="${server_dir/#\~/$HOME}"
+                    if [ -z "$server_dir" ] || [ ! -d "$server_dir" ]; then
+                        echo "${C_ERR}This server folder doesn't exist.${C_OFF}"
+                        return 0
+                    fi
+                    srv_name="${server_dir##*/}"
+                    read -r -p "Mod loader (fabric/forge) [default: fabric] : " loader || return 0
+                    loader="${loader:-fabric}"
+                    loader="${loader,,}"
+                    default_version=$(jq -r --arg l "$loader" '.[$l].latest_version' "$config_file")
+                    read -r -p "Minecraft version [default: $default_version] : " mc_version || return 0
+                    mc_version="${mc_version:-$default_version}"
+                    ;;
+                *)
+                    clear
+                    return 0
+                    ;;
+            esac
+        else
+            echo "${C_ERR}servers_select is not loaded.${C_OFF}"
+            return 1
+        fi
+    fi
 
-            read -r -p "Mod loader (fabric/forge) [default: fabric] : " loader || return 0
-            loader="${loader:-fabric}"
-            loader="${loader,,}"
-            if [ "$loader" != "fabric" ] && [ "$loader" != "forge" ]; then
-                echo "${C_ERR}Only fabric and forge servers can load mods.${C_OFF}"
-                return 0
-            fi
-
-            default_version=$(jq -r --arg l "$loader" '.[$l].latest_version' "$config_file")
-            read -r -p "Minecraft version [default: $default_version] : " mc_version || return 0
-            mc_version="${mc_version:-$default_version}"
-            if [[ ! "$mc_version" =~ ^[A-Za-z0-9._-]+$ ]]; then
-                echo "${C_ERR}This is not a valid minecraft version.${C_OFF}"
-                return 0
-            fi
-            ;;
-        *)
-            clear
-            return 0
-            ;;
-    esac
+    [ -z "$srv_name" ] && srv_name="${server_dir##*/}"
 
     while true; do
-        read -r -p "Search a mod on Modrinth [default: go back] : " query || return 0
+        clear
+        display_sub_title "Mods"
+        _mods_render_server_box "$srv_name" "$loader" "$mc_version" "$server_dir" "$srv_port"
+
+        read -r -p "Search mod [blank to go back] : " query || return 0
         if [ -z "$query" ]; then
             clear
             return 0
         fi
-        if ! results=$(modrinth_search "$loader" "$mc_version" "$query"); then
+
+        if ! results=$(modrinth_search "$loader" "$mc_version" "$query" 20); then
             echo "${C_ERR}Could not reach Modrinth.${C_OFF}"
+            read -r -p "Press Enter to retry..." _ || return 0
             continue
         fi
+
         count=$(jq '.hits | length' <<< "$results")
         if (( count == 0 )); then
-            echo "No $loader $mc_version server mod matches this search."
+            echo "${C_ERR}No $loader $mc_version server mods matched '$query'.${C_OFF}"
+            read -r -p "Press Enter to search again..." _ || return 0
             continue
         fi
-        cols=$(tput cols 2>/dev/null)
-        (( cols == 0 )) && cols=80
-        jq -r --arg key "$C_KEY" --arg off "$C_OFF" --argjson cols "$cols" '.hits | to_entries[]
-            | (.value.title | gsub("[[:cntrl:]]"; " ")) as $title
-            | (.value.description | gsub("[[:cntrl:]]"; " ")) as $text
-            | (if (.key + 1) < 10 then "  \(.key + 1). " elif (.key + 1) < 100 then " \(.key + 1). " else "\(.key + 1). " end) as $number
-            | "\($key)\($number)\($title)\($off)  \($text[0:([$cols - 7 - ($title | length), 0] | max)])"' <<< "$results"
 
-        read -r -p "Mod number to install [default: search again] : " choice || return 0
-        [ -z "$choice" ] && continue
-        if [[ ! "$choice" =~ ^[1-9][0-9]?$ ]] || (( choice > count )); then
-            echo "${C_ERR}This is not one of the listed numbers.${C_OFF}"
-            continue
+        if _mods_pick_result "$results" "$srv_name" "$loader" "$mc_version" "$server_dir" "$query" "$srv_port"; then
+            modrinth_install "$server_dir" "$loader" "$mc_version" "$MOD_PICK_ID" "$srv_name" "$srv_port"
+            read -r -p "Press Enter to continue..." _ || return 0
         fi
-        modrinth_install "$server_dir" "$loader" "$mc_version" "$(jq -r --argjson i "$choice" '.hits[$i - 1].project_id' <<< "$results")"
     done
 }

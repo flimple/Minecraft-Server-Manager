@@ -247,16 +247,11 @@ open_server_menu() {
             "7"|"mods")
                 if [ "$srv_type" != "fabric" ] && [ "$srv_type" != "forge" ]; then
                     echo "${C_ERR}$srv_type servers do not support mods.${C_OFF}"
-                elif declare -F modrinth_install >/dev/null 2>&1; then
-                    local slug
-                    read -r -p "Modrinth slug or project ID : " slug || continue
-                    [ -n "$slug" ] && modrinth_install "$srv_dir" "$srv_type" "$srv_version" "$slug"
+                elif declare -F install_mods >/dev/null 2>&1; then
+                    install_mods "$srv_dir" "$srv_type" "$srv_version" "$srv_name" "$srv_port"
                 else
-                    echo "${C_ERR}modrinth_install is not loaded.${C_OFF}"
+                    echo "${C_ERR}install_mods is not loaded.${C_OFF}"
                 fi
-                ;;
-            *)
-                echo "${C_ERR}Unknown action '$action'.${C_OFF}"
                 ;;
         esac
 
