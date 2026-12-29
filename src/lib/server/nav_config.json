@@ -74,6 +74,12 @@
                 "name" : "Stop all servers button",
                 "description" : "Stop all the servers that are open.",
                 "abrv" : [ "stp-a", "4" ]
+            },
+            "mods" : {
+                "display" : "5. mods",
+                "name" : "Install mods button",
+                "description" : "Search and install mods from Modrinth.",
+                "abrv" : [ "md", "5" ]
             }
         },
         "button_pre_load_actions" : ["display_sub_title", "open_box"],

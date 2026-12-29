@@ -61,6 +61,7 @@ declare -A nav_commands=(
     ["menu"]="change_nav_level 0" 
     ["back"]="go_back_nav_level" 
     ["desc"]=toggle_desc
+    ["mods"]=install_mods
 )
 declare -r nav_commands
 
