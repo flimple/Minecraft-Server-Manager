@@ -104,8 +104,11 @@ create_server_menu() {
         return 1
     fi
 
-    read -r -p "Accept Minecraft EULA? (y/N) : " eula_choice || return 0
-    eula_choice="${eula_choice,,}"
+    if nav_confirm_yn "Accept Minecraft EULA?"; then
+        eula_choice="y"
+    else
+        eula_choice="n"
+    fi
 
     servers_root=$(resolve_servers_root)
     target_dir="${servers_root}/servers/${server_type}/${safe_name}"
@@ -124,8 +127,7 @@ create_server_menu() {
     echo "  Path:    $target_dir"
     echo "  EULA:    $([ "$eula_choice" = "y" ] && echo "accepted" || echo "false")"
 
-    read -r -p "Create this server? (y/N) : " confirm || return 0
-    [ "${confirm,,}" = "y" ] || { echo "Cancelled."; return 0; }
+    nav_confirm_yn "Create this server?" || { echo "Cancelled."; return 0; }
 
     mkdir -p "$target_dir" || return 1
     [ "$server_type" = "fabric" ] || [ "$server_type" = "forge" ] && mkdir -p "$target_dir/mods"
@@ -158,11 +160,8 @@ create_server_menu() {
 
     echo "${C_OK}Created server '$safe_name' at $target_dir.${C_OFF}"
     if [ "$server_type" = "fabric" ] || [ "$server_type" = "forge" ]; then
-        read -r -p "Install mods from Modrinth now? (y/N) : " mod_now || return 0
-        if [ "${mod_now,,}" = "y" ] && declare -F modrinth_install >/dev/null 2>&1; then
-            local project_slug
-            read -r -p "Modrinth project slug or ID (e.g. fabric-api, lithium) : " project_slug || return 0
-            [ -n "$project_slug" ] && modrinth_install "$target_dir" "$server_type" "$mc_version" "$project_slug"
+        if nav_confirm_yn "Install mods from Modrinth now?" && declare -F install_mods >/dev/null 2>&1; then
+            install_mods "$target_dir" "$server_type" "$mc_version" "$safe_name" "$port"
         fi
     fi
 }
