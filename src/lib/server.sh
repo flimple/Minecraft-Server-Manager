@@ -1,0 +1,201 @@
+#!/bin/bash
+
+# Resolves the root folder that holds servers/, backups/, temp/, and data/.
+servers_resolve_root() {
+    local configured_root=""
+
+    if [ -f "data/config.json" ]; then
+        configured_root=$(jq -r '.servers_root // empty' "data/config.json" 2>/dev/null)
+    fi
+
+    if [ -n "$configured_root" ] && [ -d "${configured_root%/}/servers" ]; then
+        printf '%s\n' "${configured_root%/}"
+    elif [ -d "../env/servers" ]; then
+        printf '%s\n' "../env"
+    elif [ -d "env/servers" ]; then
+        printf '%s\n' "env"
+    elif [ -d "servers" ]; then
+        printf '%s\n' "."
+    else
+        printf '%s\n' "../env"
+    fi
+}
+
+_servers_abs_path() {
+    local p="$1"
+    if command -v realpath >/dev/null 2>&1; then
+        realpath -m "$p" 2>/dev/null && return 0
+    fi
+    if [ -d "$p" ]; then
+        (cd "$p" && pwd)
+    else
+        printf '%s\n' "$p"
+    fi
+}
+
+# Populates parallel arrays:
+#   SRV_NAMES, SRV_TYPES, SRV_VERSIONS, SRV_PORTS, SRV_DIRS, SRV_EXISTS
+# Merges data/servers.dat with on-disk folders under <root>/servers/<type>/.
+servers_discover() {
+    local servers_dat="data/servers.dat"
+    local config_file="lib/server/servers_config.json"
+    local root type_dir entry_dir name stype ver port abs_dir meta_file
+    local -a known_types=()
+    local -A seen_paths=()
+
+    SRV_NAMES=()
+    SRV_TYPES=()
+    SRV_VERSIONS=()
+    SRV_PORTS=()
+    SRV_DIRS=()
+    SRV_EXISTS=()
+
+    root=$(servers_resolve_root)
+
+    # 1. Load recorded entries from data/servers.dat
+    if [ -s "$servers_dat" ]; then
+        while IFS=$'\t' read -r name stype ver port entry_dir; do
+            [ -z "$entry_dir" ] && continue
+            stype="${stype:-unknown}"
+            ver="${ver:-unknown}"
+            port="${port:-25565}"
+            name="${name:-${entry_dir##*/}}"
+            abs_dir=$(_servers_abs_path "$entry_dir")
+
+            if [ -z "${seen_paths[$abs_dir]+x}" ]; then
+                seen_paths["$abs_dir"]=1
+                SRV_NAMES+=("$name")
+                SRV_TYPES+=("$stype")
+                SRV_VERSIONS+=("$ver")
+                SRV_PORTS+=("$port")
+                SRV_DIRS+=("$entry_dir")
+                if [ -d "$entry_dir" ]; then
+                    SRV_EXISTS+=(1)
+                else
+                    SRV_EXISTS+=(0)
+                fi
+            fi
+        done < "$servers_dat"
+    fi
+
+    # 2. Scan configured server type folders (fabric, forge, vanilla, etc.)
+    if [ -f "$config_file" ]; then
+        mapfile -t known_types < <(jq -r 'keys[]' "$config_file" 2>/dev/null)
+    fi
+    if [ -d "$root/servers" ]; then
+        for type_dir in "$root/servers"/*; do
+            [ -d "$type_dir" ] || continue
+            stype="${type_dir##*/}"
+            for entry_dir in "$type_dir"/*; do
+                [ -d "$entry_dir" ] || continue
+                abs_dir=$(_servers_abs_path "$entry_dir")
+                [ -n "${seen_paths[$abs_dir]+x}" ] && continue
+                seen_paths["$abs_dir"]=1
+
+                name="${entry_dir##*/}"
+                ver="unknown"
+                port="25565"
+                meta_file="$entry_dir/server.meta.json"
+
+                if [ -f "$meta_file" ] && command -v jq >/dev/null 2>&1; then
+                    name=$(jq -r --arg d "$name" '.name // $d' "$meta_file" 2>/dev/null)
+                    ver=$(jq -r '.version // "unknown"' "$meta_file" 2>/dev/null)
+                    port=$(jq -r '.port // 25565' "$meta_file" 2>/dev/null)
+                elif [ -f "$entry_dir/server.properties" ]; then
+                    ver="properties"
+                    port=$(awk -F= '/^server-port=/{print $2; exit}' "$entry_dir/server.properties")
+                    port="${port:-25565}"
+                elif [ -f "$config_file" ]; then
+                    ver=$(jq -r --arg t "$stype" '.[$t].latest_version // "unknown"' "$config_file" 2>/dev/null)
+                fi
+
+                SRV_NAMES+=("$name")
+                SRV_TYPES+=("$stype")
+                SRV_VERSIONS+=("$ver")
+                SRV_PORTS+=("$port")
+                SRV_DIRS+=("$entry_dir")
+                SRV_EXISTS+=(1)
+            done
+        done
+    fi
+}
+
+# Interactive picker.
+# Usage: servers_select [--allow-custom] [--require-mods]
+# Sets: SRV_SEL_NAME, SRV_SEL_TYPE, SRV_SEL_VERSION, SRV_SEL_PORT, SRV_SEL_DIR, SRV_SEL_CUSTOM
+# Returns: 0 on selection, 1 on cancel/invalid, 2 if user chose custom path.
+servers_select() {
+    local allow_custom=0 require_mods=0 choice idx
+    local -i i
+
+    while (( $# )); do
+        case "$1" in
+            --allow-custom) allow_custom=1 ;;
+            --require-mods) require_mods=1 ;;
+        esac
+        shift
+    done
+
+    SRV_SEL_NAME="" SRV_SEL_TYPE="" SRV_SEL_VERSION="" SRV_SEL_PORT="" SRV_SEL_DIR="" SRV_SEL_CUSTOM=0
+
+    servers_discover
+
+    if (( ${#SRV_DIRS[@]} == 0 )); then
+        if (( allow_custom )); then
+            SRV_SEL_CUSTOM=1
+            return 2
+        fi
+        echo "${C_ERR}No servers found.${C_OFF}"
+        return 1
+    fi
+
+    echo "${C_KEY}Detected servers:${C_OFF}"
+    for i in "${!SRV_DIRS[@]}"; do
+        local status=""
+        if (( ! SRV_EXISTS[i] )); then
+            status=" ${C_ERR}[missing folder]${C_OFF}"
+        elif (( require_mods )) && [ "${SRV_TYPES[i]}" != "fabric" ] && [ "${SRV_TYPES[i]}" != "forge" ]; then
+            status=" ${C_ERR}[no mod support]${C_OFF}"
+        fi
+        printf '  %s%d.%s %s (%s %s, :%s) -> %s%s\n' \
+            "$C_KEY" "$((i + 1))" "$C_OFF" \
+            "${SRV_NAMES[i]}" "${SRV_TYPES[i]}" "${SRV_VERSIONS[i]}" "${SRV_PORTS[i]}" \
+            "${SRV_DIRS[i]}" "$status"
+    done
+    (( allow_custom )) && echo "  ${C_KEY}p.${C_OFF} Enter a custom server path"
+    echo ""
+
+    if (( allow_custom )); then
+        read -r -p "Choose a server [1-${#SRV_DIRS[@]}, p for path, blank to cancel] : " choice || return 1
+    else
+        read -r -p "Choose a server [1-${#SRV_DIRS[@]}, blank to cancel] : " choice || return 1
+    fi
+    [ -z "$choice" ] && return 1
+
+    if (( allow_custom )) && [ "${choice,,}" = "p" ]; then
+        SRV_SEL_CUSTOM=1
+        return 2
+    fi
+
+    if [[ ! "$choice" =~ ^[1-9][0-9]*$ ]] || (( choice > ${#SRV_DIRS[@]} )); then
+        echo "${C_ERR}Invalid selection.${C_OFF}"
+        return 1
+    fi
+
+    idx=$((choice - 1))
+    if (( ! SRV_EXISTS[idx] )); then
+        echo "${C_ERR}Folder not found: ${SRV_DIRS[idx]}${C_OFF}"
+        return 1
+    fi
+    if (( require_mods )) && [ "${SRV_TYPES[idx]}" != "fabric" ] && [ "${SRV_TYPES[idx]}" != "forge" ]; then
+        echo "${C_ERR}'${SRV_NAMES[idx]}' is a ${SRV_TYPES[idx]} server and cannot load mods.${C_OFF}"
+        return 1
+    fi
+
+    SRV_SEL_NAME="${SRV_NAMES[idx]}"
+    SRV_SEL_TYPE="${SRV_TYPES[idx],,}"
+    SRV_SEL_VERSION="${SRV_VERSIONS[idx]}"
+    SRV_SEL_PORT="${SRV_PORTS[idx]}"
+    SRV_SEL_DIR="${SRV_DIRS[idx]}"
+    return 0
+}

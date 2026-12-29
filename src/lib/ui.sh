@@ -101,8 +101,30 @@ declare -A nav_commands=(
 declare -r nav_commands
 
 analyze_input() {
-    input="$1"
-    echo "${nav_commands["$input"]}"
+    local input="${1,,}"
+    local resolved=""
+
+    # 1. Exact match in nav_commands
+    if [ -n "${nav_commands[$input]+x}" ]; then
+        printf '%s\n' "${nav_commands[$input]}"
+        return 0
+    fi
+
+    # 2. Match button name or abrv for the current navigation level
+    if [ -f "$CONFIG_FILE" ] && command -v jq >/dev/null 2>&1; then
+        resolved=$(jq -r --arg lvl "$navigation_level" --arg inp "$input" '
+            .[$lvl].buttons // {}
+            | to_entries[]
+            | select(.key == $inp or ((.value.abrv // []) | index($inp) != null))
+            | .key
+        ' "$CONFIG_FILE" | head -n 1)
+    fi
+
+    if [ -n "$resolved" ] && [ -n "${nav_commands[$resolved]+x}" ]; then
+        printf '%s\n' "${nav_commands[$resolved]}"
+        return 0
+    fi
+
     return 0
 }
 

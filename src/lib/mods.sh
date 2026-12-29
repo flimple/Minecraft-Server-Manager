@@ -152,88 +152,49 @@ modrinth_install() (
 
 install_mods() {
     local server_dir="" loader="" mc_version="" default_version query results count choice
-    local servers_dat="data/servers.dat"
-    local -a s_names=() s_types=() s_versions=() s_dirs=()
-    local -i cols i=0 selected_idx=-1
+    local -i cols sel_rc
+    local config_file="lib/server/servers_config.json"
 
     display_sub_title "Mods"
 
-    # Load existing servers from data/servers.dat (format: name<TAB>type<TAB>version<TAB>port<TAB>dir)
-    if [ -s "$servers_dat" ]; then
-        while IFS=$'\t' read -r s_name s_type s_ver _s_port s_dir; do
-            [ -z "$s_name" ] || [ -z "$s_dir" ] && continue
-            s_names+=("$s_name")
-            s_types+=("$s_type")
-            s_versions+=("$s_ver")
-            s_dirs+=("$s_dir")
-        done < "$servers_dat"
-    fi
-
-    if (( ${#s_names[@]} > 0 )); then
-        echo "${C_KEY}Saved servers:${C_OFF}"
-        for i in "${!s_names[@]}"; do
-            local tag="${s_types[$i]} ${s_versions[$i]}"
-            if [ "${s_types[$i]}" = "vanilla" ]; then
-                printf '  %s%d.%s %s (%s) %s[no mod support]%s\n' \
-                    "$C_KEY" "$((i + 1))" "$C_OFF" "${s_names[$i]}" "$tag" "$C_ERR" "$C_OFF"
-            else
-                printf '  %s%d.%s %s (%s) -> %s\n' \
-                    "$C_KEY" "$((i + 1))" "$C_OFF" "${s_names[$i]}" "$tag" "${s_dirs[$i]}"
+    servers_select --allow-custom --require-mods
+    sel_rc=$?
+    case "$sel_rc" in
+        0)
+            server_dir="$SRV_SEL_DIR"
+            loader="$SRV_SEL_TYPE"
+            mc_version="$SRV_SEL_VERSION"
+            echo "${C_OK}Selected:${C_OFF} $SRV_SEL_NAME ($loader $mc_version) at $server_dir"
+            ;;
+        2)
+            read -e -r -p "Server folder (the one containing the server jar) : " server_dir || return 0
+            server_dir="${server_dir/#\~/$HOME}"
+            if [ -z "$server_dir" ] || [ ! -d "$server_dir" ]; then
+                echo "${C_ERR}This server folder doesn't exist.${C_OFF}"
+                return 0
             fi
-        done
-        echo "  ${C_KEY}p.${C_OFF} Enter a custom server path"
-        echo ""
 
-        read -r -p "Choose a server [1-${#s_names[@]}, p for path, blank to go back] : " choice || return 0
-        [ -z "$choice" ] && { clear; return 0; }
-
-        if [[ "$choice" =~ ^[1-9][0-9]*$ ]] && (( choice <= ${#s_names[@]} )); then
-            selected_idx=$((choice - 1))
-            server_dir="${s_dirs[$selected_idx]}"
-            loader="${s_types[$selected_idx],,}"
-            mc_version="${s_versions[$selected_idx]}"
-
+            read -r -p "Mod loader (fabric/forge) [default: fabric] : " loader || return 0
+            loader="${loader:-fabric}"
+            loader="${loader,,}"
             if [ "$loader" != "fabric" ] && [ "$loader" != "forge" ]; then
-                echo "${C_ERR}'${s_names[$selected_idx]}' is a $loader server and cannot load mods.${C_OFF}"
+                echo "${C_ERR}Only fabric and forge servers can load mods.${C_OFF}"
                 return 0
             fi
-            if [ ! -d "$server_dir" ]; then
-                echo "${C_ERR}Folder not found: $server_dir${C_OFF}"
+
+            default_version=$(jq -r --arg l "$loader" '.[$l].latest_version' "$config_file")
+            read -r -p "Minecraft version [default: $default_version] : " mc_version || return 0
+            mc_version="${mc_version:-$default_version}"
+            if [[ ! "$mc_version" =~ ^[A-Za-z0-9._-]+$ ]]; then
+                echo "${C_ERR}This is not a valid minecraft version.${C_OFF}"
                 return 0
             fi
-        elif [ "${choice,,}" != "p" ]; then
-            echo "${C_ERR}Invalid selection.${C_OFF}"
+            ;;
+        *)
+            clear
             return 0
-        fi
-    fi
-
-    # Fallback: manual path input (when no servers are saved or user chose 'p')
-    if [ -z "$server_dir" ]; then
-        read -e -r -p "Server folder (the one containing the server jar) : " server_dir || return 0
-        server_dir="${server_dir/#\~/$HOME}"
-        if [ -z "$server_dir" ] || [ ! -d "$server_dir" ]; then
-            echo "${C_ERR}This server folder doesn't exist.${C_OFF}"
-            return 0
-        fi
-
-        read -r -p "Mod loader (fabric/forge) [default: fabric] : " loader || return 0
-        loader="${loader:-fabric}"
-        loader="${loader,,}"
-        if [ "$loader" != "fabric" ] && [ "$loader" != "forge" ]; then
-            echo "${C_ERR}Only fabric and forge servers can load mods.${C_OFF}"
-            return 0
-        fi
-
-        default_version=$(jq -r --arg l "$loader" '.[$l].latest_version' "lib/server/servers_config.json")
-        read -r -p "Minecraft version [default: $default_version] : " mc_version || return 0
-        mc_version="${mc_version:-$default_version}"
-        if [[ ! "$mc_version" =~ ^[A-Za-z0-9._-]+$ ]]; then
-            echo "${C_ERR}This is not a valid minecraft version.${C_OFF}"
-            return 0
-        fi
-    else
-        echo "${C_OK}Selected:${C_OFF} ${s_names[$selected_idx]} ($loader $mc_version) at $server_dir"
-    fi
+            ;;
+    esac
 
     while true; do
         read -r -p "Search a mod on Modrinth [default: go back] : " query || return 0
@@ -252,7 +213,6 @@ install_mods() {
         fi
         cols=$(tput cols 2>/dev/null)
         (( cols == 0 )) && cols=80
-        # One line per mod, the description is cut to fit the terminal.
         jq -r --arg key "$C_KEY" --arg off "$C_OFF" --argjson cols "$cols" '.hits | to_entries[]
             | (.value.title | gsub("[[:cntrl:]]"; " ")) as $title
             | (.value.description | gsub("[[:cntrl:]]"; " ")) as $text
