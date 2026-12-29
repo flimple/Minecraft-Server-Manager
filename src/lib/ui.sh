@@ -175,9 +175,23 @@ launch_navigation() {
 
     while true; do
         display_current_level
-        read -r -p "${C_KEY}>${C_OFF} Enter a command [default : refresh] : " input || break
-        input="${input:-refresh}"
-        clear
+        read -r -p "> Enter a command [default : refresh, 'nav' for arrows] : " input || return 0
+        [ -z "$input" ] && input="refresh"
+
+        if [ "${input,,}" = "nav" ] && declare -F nav_pick_list >/dev/null 2>&1; then
+            local -a lvl_keys=() lvl_labels=()
+            mapfile -t lvl_keys < <(jq -r --arg lvl "$navigation_level" '.[\$lvl].buttons // {} | keys[]' "$CONFIG_FILE" 2>/dev/null)
+            for k in "${lvl_keys[@]}"; do
+                desc=$(jq -r --arg lvl "$navigation_level" --arg k "$k" '.[\$lvl].buttons[\$k].description // ""' "$CONFIG_FILE" 2>/dev/null)
+                lvl_labels+=("$k — $desc")
+            done
+            if nav_pick_list "Navigation (level $navigation_level):" 10 -- "${lvl_labels[@]}"; then
+                input="${lvl_keys[$NAV_PICK_INDEX]}"
+            else
+                continue
+            fi
+        fi
+
         command=$(analyze_input "$input")
         if [ -z "$command" ]; then
             echo "${C_ERR}The command '$input' is not available.${C_OFF}"

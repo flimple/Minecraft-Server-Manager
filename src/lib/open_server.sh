@@ -64,8 +64,7 @@ _open_srv_start() {
 
     if [ -f "$srv_dir/eula.txt" ] && ! grep -qE '^eula=true\s*$' "$srv_dir/eula.txt"; then
         echo "${C_ERR}eula.txt is not set to true in $srv_dir.${C_OFF}"
-        read -r -p "Accept EULA now? (y/N) : " ans || return 1
-        [ "${ans,,}" = "y" ] && printf 'eula=true\n' > "$srv_dir/eula.txt" || return 1
+        nav_confirm_yn "Accept EULA now?" && printf 'eula=true\n' > "$srv_dir/eula.txt" || return 1
     fi
 
     mkdir -p "$srv_dir/logs"
@@ -204,13 +203,27 @@ open_server_menu() {
         box_row "path" "$srv_dir"
         close_box
 
-        echo "  ${C_KEY}1.${C_OFF} start        ${C_KEY}2.${C_OFF} stop         ${C_KEY}3.${C_OFF} restart"
-        echo "  ${C_KEY}4.${C_OFF} console cmd  ${C_KEY}5.${C_OFF} tail logs    ${C_KEY}6.${C_OFF} edit prop"
-        echo "  ${C_KEY}7.${C_OFF} mods         ${C_KEY}0.${C_OFF} back"
-        echo ""
+        local -a menu_actions=(
+            "start"
+            "stop"
+            "restart"
+            "console cmd"
+            "tail logs"
+            "edit prop"
+            "mods"
+            "refresh"
+            "back"
+        )
+        local header
+        header=$(printf '%s\n' \
+            "$(display_sub_title "$srv_name")" \
+            "status: $status_label | $srv_type $srv_version (RAM ${ram_mb}M, :$srv_port) | $srv_dir")
 
-        read -r -p "Action [default: refresh] : " action || return 0
-        action="${action,,}"
+        if ! nav_pick_list "$header" 9 -- "${menu_actions[@]}"; then
+            clear
+            return 0
+        fi
+        action="${menu_actions[$NAV_PICK_INDEX]}"
 
         case "$action" in
             ""|"r"|"refresh")

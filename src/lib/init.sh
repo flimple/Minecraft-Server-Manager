@@ -1,3 +1,4 @@
+source lib/nav.sh
 source lib/fs.sh
 source lib/servers.sh
 source lib/main.sh

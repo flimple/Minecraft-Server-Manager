@@ -153,7 +153,7 @@ _mods_pick_result() {
         printf '\n  %s[↑/↓ or W/S]%s move   %s[Enter]%s inspect & dependencies   %s[Esc/Q]%s new search\n' \
             "$C_KEY" "$C_OFF" "$C_KEY" "$C_OFF" "$C_KEY" "$C_OFF"
 
-        key=$(_mods_read_key)
+        key=$(nav_read_key)
         case "$key" in
             UP)
                 if (( idx > 0 )); then ((idx--)); else idx=$((count - 1)); fi
@@ -294,7 +294,7 @@ modrinth_install() (
         return 0
     fi
 
-    if ! _mods_confirm_yn; then
+    if ! nav_confirm_yn "Install mod & dependencies?"; then
         echo "Installation cancelled."
         return 0
     fi
