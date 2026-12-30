@@ -76,11 +76,27 @@ create_server_menu() {
     fi
 
     # Minecraft version picker (arrows or custom manual input)
-    default_version=$(jq -r --arg k "$server_type" '.[$k].latest_version // "1.21.4"' "$config_file")
-    local -a ver_options=("$default_version (default)" "1.21.4" "1.21.1" "1.20.4" "1.20.1" "1.19.4" "Custom (type manually)")
-    local -a ver_values=("$default_version" "1.21.4" "1.21.1" "1.20.4" "1.20.1" "1.19.4" "__CUSTOM__")
+    default_version=$(jq -r --arg k "$server_type" '.[$k].latest_version // "26.4.1"' "$config_file")
+    local -a candidate_versions=(
+        "26.4.1" "26.4" "26.3" "26.2" "26.1.2" "26.1.1" "26.1"
+        "1.21.11" "1.21.10" "1.21.8" "1.21.7" "1.21.4" "1.21.1" "1.21"
+        "1.20.6" "1.20.4" "1.20.1"
+        "1.19.4" "1.19.2"
+        "1.18.2"
+        "1.16.5"
+    )
+    local -a ver_options=("$default_version (default)")
+    local -a ver_values=("$default_version")
+    local ver_item
+    for ver_item in "${candidate_versions[@]}"; do
+        [ "$ver_item" = "$default_version" ] && continue
+        ver_options+=("$ver_item")
+        ver_values+=("$ver_item")
+    done
+    ver_options+=("Custom (type manually)")
+    ver_values+=("__CUSTOM__")
 
-    if ! nav_pick_list "$(printf '%s\n%s' "$header" "Select Minecraft version ($server_type):")" 10 -- "${ver_options[@]}"; then
+    if ! nav_pick_list "$(printf '%s\n%s' "$header" "Select Minecraft version ($server_type):")" 12 -- "${ver_options[@]}"; then
         echo "Cancelled."
         return 0
     fi
