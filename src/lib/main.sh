@@ -112,7 +112,11 @@ launch_navigation() {
                 fi
                 eval "$command"
                 case "$NAV_FLOW" in
-                    break)    return 0 ;;
+                    break)
+                        clear
+                        echo "${C_KEY}Exited MCSM.${C_OFF}"
+                        return 0
+                        ;;
                     continue) continue ;;
                 esac
                 continue
