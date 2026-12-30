@@ -168,6 +168,84 @@ _open_srv_stop() {
     fi
 }
 
+# Stops all running servers across tmux sessions, screen sessions, and .msm.pid files.
+stop_all_servers() {
+    local stopped=0
+    local session pid_file pid srv_dir root type_dir entry_dir name
+
+    clear
+    display_sub_title "Stop All Servers"
+
+    # 1. Stop tmux sessions matching msm_*
+    if command -v tmux >/dev/null 2>&1; then
+        while IFS= read -r session; do
+            [ -z "$session" ] && continue
+            tmux send-keys -t "$session" "stop" Enter 2>/dev/null || true
+            echo "${C_OK}Sent 'stop' to tmux session '$session'.${C_OFF}"
+            stopped=$((stopped + 1))
+        done < <(tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -E '^msm_' || true)
+    fi
+
+    # 2. Stop screen sessions matching msm_*
+    if command -v screen >/dev/null 2>&1; then
+        while IFS= read -r session; do
+            [ -z "$session" ] && continue
+            screen -S "$session" -X stuff "stop$(printf '\r')" 2>/dev/null || true
+            echo "${C_OK}Sent 'stop' to screen session '$session'.${C_OFF}"
+            stopped=$((stopped + 1))
+        done < <(screen -ls 2>/dev/null | awk '/\tmsm_/{split($1, a, "."); print a[1]}' | sort -u || true)
+    fi
+
+    # 3. Stop PID-tracked servers from discovered servers and servers root
+    if declare -F servers_discover >/dev/null 2>&1; then
+        servers_discover
+        for srv_dir in "${SRV_DIRS[@]:-}"; do
+            [ -n "$srv_dir" ] || continue
+            pid_file=$(_open_srv_pid_file "$srv_dir")
+            if [ -f "$pid_file" ]; then
+                pid=$(< "$pid_file")
+                if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+                    kill "$pid" 2>/dev/null && rm -f "$pid_file"
+                    echo "${C_OK}Stopped PID $pid (${srv_dir}).${C_OFF}"
+                    stopped=$((stopped + 1))
+                else
+                    rm -f "$pid_file"
+                fi
+            fi
+        done
+    fi
+
+    if declare -F servers_resolve_root >/dev/null 2>&1; then
+        root=$(servers_resolve_root)
+        if [ -d "$root/servers" ]; then
+            for type_dir in "$root/servers"/*; do
+                [ -d "$type_dir" ] || continue
+                for entry_dir in "$type_dir"/*; do
+                    [ -d "$entry_dir" ] || continue
+                    pid_file=$(_open_srv_pid_file "$entry_dir")
+                    [ -f "$pid_file" ] || continue
+                    pid=$(< "$pid_file")
+                    name="${entry_dir##*/}"
+                    if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+                        kill "$pid" 2>/dev/null && rm -f "$pid_file"
+                        echo "${C_OK}Stopped '$name' (PID $pid).${C_OFF}"
+                        stopped=$((stopped + 1))
+                    else
+                        rm -f "$pid_file"
+                    fi
+                done
+            done
+        fi
+    fi
+
+    if (( stopped == 0 )); then
+        echo "${C_KEY}No running servers found.${C_OFF}"
+    fi
+
+    read -r -p "Press Enter to continue..." _ || return 0
+    clear
+}
+
 _open_srv_send_cmd() {
     local srv_name="$1" line
     local session

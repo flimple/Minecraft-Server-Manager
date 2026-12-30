@@ -96,19 +96,41 @@ nav_pick_list() {
             fi
         done
 
-        printf '\n  %s[↑/↓ or W/S]%s move   %s[Enter]%s select   %s[Esc/Q]%s cancel\n' \
-            "$C_KEY" "$C_OFF" "$C_KEY" "$C_OFF" "$C_KEY" "$C_OFF"
+        printf '\n  %s[↑/↓ or W/S]%s move   %s[1-%d / Enter]%s run   %s[Esc/Q]%s cancel\n' \
+            "$C_KEY" "$C_OFF" "$C_KEY" "$(( count < 9 ? count : 9 ))" "$C_OFF" "$C_KEY" "$C_OFF"
 
         key=$(nav_read_key)
         case "$key" in
-            UP)    (( idx > 0 )) && ((idx--)) || idx=$((count - 1)) ;;
-            DOWN)  (( idx < count - 1 )) && ((idx++)) || idx=0 ;;
+            UP)
+                if (( idx > 0 )); then
+                    idx=$((idx - 1))
+                else
+                    idx=$((count - 1))
+                fi
+                ;;
+            DOWN)
+                if (( idx < count - 1 )); then
+                    idx=$((idx + 1))
+                else
+                    idx=0
+                fi
+                ;;
+            [1-9])
+                local -i pick_idx=$((10#$key - 1))
+                if (( pick_idx < count )); then
+                    NAV_PICK_INDEX=$pick_idx
+                    NAV_PICK_VALUE="${items[pick_idx]}"
+                    return 0
+                fi
+                ;;
             ENTER)
                 NAV_PICK_INDEX=$idx
                 NAV_PICK_VALUE="${items[idx]}"
                 return 0
                 ;;
-            ESC)   return 1 ;;
+            ESC)
+                return 1
+                ;;
         esac
     done
 }

@@ -18,6 +18,7 @@ declare -A nav_commands=(
     ["create"]="create_server_menu"
     ["open"]="open_server_menu"
     ["delete"]="delete_server_menu"
+    ["stop-all"]="stop_all_servers"
 )
 declare -r nav_commands
 
@@ -76,6 +77,9 @@ launch_navigation() {
 
             while IFS=$'\t' read -r key display desc; do
                 (( descriptions )) || desc=""
+                # Strip leading config numbering (e.g. "0. back") so nav_pick_list owns 1..N.
+                display=$(printf '%s' "$display" | sed -E 's/^[0-9]+[.)][[:space:]]*//')
+                [ -z "$display" ] && display="$key"
                 lvl_keys+=("$key")
                 if [ -n "$desc" ]; then
                     lvl_labels+=("$display — $desc")
