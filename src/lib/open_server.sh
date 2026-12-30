@@ -167,6 +167,9 @@ echo "Starting Minecraft server..."
 echo "Output is being recorded in logs/msm.log."
 echo ""
 
+running_file=".msm.running"
+touch "$running_file"
+
 if [ -x "./run.sh" ]; then
     ./run.sh 2>&1 | tee -a "$log_file"
     server_status=${PIPESTATUS[0]}
@@ -174,6 +177,8 @@ else
     java -Xms"${ram_mb}"M -Xmx"${ram_mb}"M -jar "$jar" nogui 2>&1 | tee -a "$log_file"
     server_status=${PIPESTATUS[0]}
 fi
+
+rm -f "$running_file"
 
 echo "" | tee -a "$log_file"
 
@@ -259,9 +264,10 @@ _open_srv_view_log() {
 
 
 
+
 _open_srv_stop() {
     local srv_dir="$1" srv_name="$2"
-    local session pid_file pid elapsed
+    local session running_file pid_file pid elapsed
 
     session=$(_open_srv_session_name "$srv_name")
 
@@ -269,36 +275,30 @@ _open_srv_stop() {
     if command -v tmux >/dev/null 2>&1 &&
         tmux has-session -t "$session" 2>/dev/null; then
 
-        # Send stop to the Minecraft console.
-        tmux send-keys -t "$session" "stop" Enter
+        running_file="$srv_dir/.msm.running"
 
-        echo "${C_KEY}Waiting for Minecraft to shut down...${C_OFF}"
+        # Minecraft has already exited; only the tmux shell remains.
+        if [ ! -f "$running_file" ]; then
+            tmux kill-session -t "$session" 2>/dev/null
+            echo "${C_OK}Closed inactive tmux session '$session'.${C_OFF}"
+            return 0
+        fi
 
-        # Wait up to 60 seconds for the server process to exit.
+        tmux send-keys -t "$session" "stop" Enter 2>/dev/null || return 1
+
+        echo "${C_KEY}Waiting for Minecraft to stop...${C_OFF}"
+
         for ((elapsed = 0; elapsed < 60; elapsed++)); do
+            [ ! -f "$running_file" ] && break
             sleep 1
-
-            # The runner changes to an interactive shell after Minecraft exits.
-            if ! tmux capture-pane -t "$session" -p 2>/dev/null |
-                grep -qE 'Done \([0-9.]+s\)!|For help, type "help"|Stopping server'; then
-                # Check whether the Java server process is still running.
-                if ! pgrep -af 'java.*(server\.jar|fabric-server-launch\.jar|forge)' |
-                    grep -Fq "$srv_dir"; then
-                    break
-                fi
-            fi
         done
 
-        # Check whether Java is still running for this server.
-        if pgrep -af 'java.*(server\.jar|fabric-server-launch\.jar|forge)' |
-            grep -Fq "$srv_dir"; then
+        if [ -f "$running_file" ]; then
             echo "${C_ERR}Server did not stop within 60 seconds. Tmux session left open.${C_OFF}"
             return 1
         fi
 
-        # Minecraft has exited; close the remaining tmux session.
         tmux kill-session -t "$session" 2>/dev/null
-
         echo "${C_OK}$srv_name stopped and tmux session closed.${C_OFF}"
         return 0
     fi
@@ -331,6 +331,7 @@ _open_srv_stop() {
 }
 
 
+
 # Stops all running servers across tmux sessions, screen sessions, and .msm.pid files.
 stop_all_servers() {
     local stopped=0
@@ -343,9 +344,43 @@ stop_all_servers() {
     if command -v tmux >/dev/null 2>&1; then
         while IFS= read -r session; do
             [ -z "$session" ] && continue
-            tmux send-keys -t "$session" "stop" Enter 2>/dev/null || true
-            echo "${C_OK}Sent 'stop' to tmux session '$session'.${C_OFF}"
+
+            srv_dir=$(tmux display-message -p -t "$session" '#{pane_current_path}' 2>/dev/null)
+            running_file="$srv_dir/.msm.running"
+
+            if [ -z "$srv_dir" ]; then
+                echo "${C_ERR}Cannot determine directory for '$session'.${C_OFF}"
+                continue
+            fi
+
+            # No running marker means Minecraft has already exited.
+            if [ ! -f "$running_file" ]; then
+                tmux kill-session -t "$session" 2>/dev/null
+                echo "${C_OK}Closed inactive tmux session '$session'.${C_OFF}"
+                stopped=$((stopped + 1))
+                continue
+            fi
+
+            tmux send-keys -t "$session" "stop" Enter 2>/dev/null || continue
+
+            echo "${C_KEY}Waiting for '$session' to stop...${C_OFF}"
+
+            for ((elapsed = 0; elapsed < 60; elapsed++)); do
+                [ ! -f "$running_file" ] && break
+                sleep 1
+            done
+
+            if [ -f "$running_file" ]; then
+                echo "${C_ERR}'$session' did not stop within 60 seconds. Session left open.${C_OFF}"
+                continue
+            fi
+
+            # Minecraft has exited; close the tmux session.
+            tmux kill-session -t "$session" 2>/dev/null
+
+            echo "${C_OK}Stopped '$session' and closed its tmux session.${C_OFF}"
             stopped=$((stopped + 1))
+
         done < <(tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -E '^msm_' || true)
     fi
 
