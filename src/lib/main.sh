@@ -113,7 +113,9 @@ launch_navigation() {
             title_text="$cached_title"
 
             if (( ${#lvl_keys[@]} > 0 )); then
-                if nav_pick_list "=== ${title_text^^} ===" 10 -- "${lvl_labels[@]}"; then
+                local menu_header
+                menu_header="$(display_title "$title_text")"
+                if nav_pick_list "$menu_header" 10 -- "${lvl_labels[@]}"; then
                     input="${lvl_keys[$NAV_PICK_INDEX]}"
                 elif (( navigation_level != 0 )); then
                     go_back_nav_level
