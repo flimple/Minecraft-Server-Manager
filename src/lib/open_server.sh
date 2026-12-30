@@ -133,6 +133,14 @@ _open_srv_start() {
             echo "${C_ERR}No server .jar (or executable run.sh) found in $srv_dir.${C_OFF}"
             return 1
         fi
+
+        # Convert the JAR path to an absolute path before the launcher changes directory.
+        if [ -n "$jar" ]; then
+            jar=$(realpath -e -- "$jar") || {
+                echo "${C_ERR}Could not resolve server JAR: $jar${C_OFF}"
+                return 1
+            }
+        fi
     fi
 
     # Generate a persistent launcher inside the server directory.
