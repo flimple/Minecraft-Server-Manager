@@ -52,10 +52,16 @@ servers_discover() {
 
     root=$(servers_resolve_root)
 
-    # 1. Load recorded entries from data/servers.dat
+    # 1. Load recorded entries from data/servers.dat and prune missing folders
     if [ -s "$servers_dat" ]; then
+        local kept_dat="" pruned=0
         while IFS=$'\t' read -r name stype ver port entry_dir; do
             [ -z "$entry_dir" ] && continue
+            if [ ! -d "$entry_dir" ]; then
+                pruned=1
+                continue
+            fi
+            kept_dat+="${name}"$'\t'"${stype}"$'\t'"${ver}"$'\t'"${port}"$'\t'"${entry_dir}"$'\n'
             stype="${stype:-unknown}"
             ver="${ver:-unknown}"
             port="${port:-25565}"
@@ -69,13 +75,13 @@ servers_discover() {
                 SRV_VERSIONS+=("$ver")
                 SRV_PORTS+=("$port")
                 SRV_DIRS+=("$entry_dir")
-                if [ -d "$entry_dir" ]; then
-                    SRV_EXISTS+=(1)
-                else
-                    SRV_EXISTS+=(0)
-                fi
+                SRV_EXISTS+=(1)
             fi
         done < "$servers_dat"
+
+        if (( pruned )); then
+            printf '%s' "$kept_dat" > "$servers_dat"
+        fi
     fi
 
     # 2. Scan configured server type folders (fabric, forge, vanilla, etc.)
@@ -235,4 +241,78 @@ servers_select() {
     SRV_SEL_PORT="${SRV_PORTS[idx]}"
     SRV_SEL_DIR="${SRV_DIRS[idx]}"
     return 0
+}
+
+# Removes a server entry from data/servers.dat by directory path.
+_servers_remove_from_dat() {
+    local target_dir="$1"
+    local servers_dat="data/servers.dat"
+    local target_abs entry_abs tmp_file name stype ver port entry_dir
+
+    [ -f "$servers_dat" ] || return 0
+    target_abs=$(_servers_abs_path "$target_dir")
+    tmp_file=$(mktemp) || return 1
+
+    while IFS=$'\t' read -r name stype ver port entry_dir; do
+        [ -z "$entry_dir" ] && continue
+        entry_abs=$(_servers_abs_path "$entry_dir")
+        if [ "$entry_abs" = "$target_abs" ]; then
+            continue
+        fi
+        printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$stype" "$ver" "$port" "$entry_dir" >> "$tmp_file"
+    done < "$servers_dat"
+
+    mv "$tmp_file" "$servers_dat"
+}
+
+# Interactive menu to delete a server folder and its data/servers.dat entry.
+delete_server_menu() {
+    local target_dir target_name
+
+    clear
+    display_sub_title "Delete Server"
+
+    servers_discover
+    if (( ${#SRV_DIRS[@]} == 0 )); then
+        echo "${C_KEY}No servers to delete.${C_OFF}"
+        read -r -p "Press Enter to continue..." _ || return 0
+        clear
+        return 0
+    fi
+
+    local -a labels=()
+    local i
+    for i in "${!SRV_DIRS[@]}"; do
+        labels+=("${SRV_NAMES[i]} (${SRV_TYPES[i]} ${SRV_VERSIONS[i]}, :${SRV_PORTS[i]}) -> ${SRV_DIRS[i]}")
+    done
+
+    if ! nav_pick_list "$(display_sub_title "Delete Server")" 10 -- "${labels[@]}"; then
+        clear
+        return 0
+    fi
+
+    target_name="${SRV_NAMES[$NAV_PICK_INDEX]}"
+    target_dir="${SRV_DIRS[$NAV_PICK_INDEX]}"
+
+    clear
+    display_sub_title "Delete Server"
+    echo "  ${C_ERR}Target:${C_OFF} $target_name ($target_dir)"
+    if ! nav_confirm_yn "Permanently delete this server folder?"; then
+        echo "Cancelled."
+        read -r -p "Press Enter to continue..." _ || return 0
+        clear
+        return 0
+    fi
+
+    if [ -d "$target_dir" ]; then
+        rm -rf -- "$target_dir" || {
+            echo "${C_ERR}Failed to delete $target_dir.${C_OFF}"
+            read -r -p "Press Enter to continue..." _ || return 0
+            return 1
+        }
+    fi
+    _servers_remove_from_dat "$target_dir"
+    echo "${C_OK}Deleted '$target_name'.${C_OFF}"
+    read -r -p "Press Enter to continue..." _ || return 0
+    clear
 }

@@ -212,6 +212,7 @@ _open_srv_edit_prop() {
 open_server_menu() {
     local srv_name srv_type srv_version srv_port srv_dir ram_mb meta_file action status_label
 
+    clear
     display_sub_title "Open Server"
 
     if ! declare -F servers_select >/dev/null 2>&1; then

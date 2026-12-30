@@ -88,6 +88,7 @@ display_current_level() {
     local -a pre_load_actions=() post_load_actions=()
     local action display description
 
+    clear
     # Preload actions
     mapfile -t pre_load_actions < <(jq -r --arg lvl "$lvl" '.[$lvl].button_pre_load_actions[]' "$cfg" 2>/dev/null)
     for action in "${pre_load_actions[@]}"; do
