@@ -318,6 +318,75 @@ modrinth_install() (
     echo "${C_OK}Installed ${#names[@]} file(s) in $mods_dir. Restart the server to load them.${C_OFF}"
 )
 
+# Formats a mod jar filename into a readable display name and state.
+mods_format_jar_label() {
+    local file_name="$1"
+    local disabled=0 base name_part ver_part
+
+    if [[ "$file_name" == *.disabled ]]; then
+        disabled=1
+        base="${file_name%.disabled}"
+    else
+        base="$file_name"
+    fi
+    base="${base%.jar}"
+
+    # Split trailing version segment when present (e.g. fabric-api-0.115.0+1.21.4 -> fabric-api (0.115.0+1.21.4))
+    if [[ "$base" =~ ^(.+)-([0-9]+([._+~-][A-Za-z0-9+._~-]+)*)$ ]]; then
+        name_part="${BASH_REMATCH[1]}"
+        ver_part="${BASH_REMATCH[2]}"
+    else
+        name_part="$base"
+        ver_part=""
+    fi
+
+    name_part="${name_part//[-_]/ }"
+    name_part=$(printf '%s' "$name_part" | awk '{
+        for (i = 1; i <= NF; i++) {
+            $i = toupper(substr($i, 1, 1)) substr($i, 2)
+        }
+        print
+    }')
+
+    if [ -n "$ver_part" ]; then
+        printf '%s (%s)%s' "$name_part" "$ver_part" "$( (( disabled )) && printf ' [disabled]' )"
+    else
+        printf '%s%s' "$name_part" "$( (( disabled )) && printf ' [disabled]' )"
+    fi
+}
+
+mods_list_formatted() {
+    local server_dir="$1"
+    local mods_dir="$server_dir/mods"
+    local -a jars=()
+    local f label
+
+    echo "  ${C_KEY}Installed mods:${C_OFF}"
+    if [ ! -d "$mods_dir" ]; then
+        echo "    (no mods folder)"
+        return 0
+    fi
+
+    shopt -s nullglob
+    jars=("$mods_dir"/*.jar "$mods_dir"/*.jar.disabled)
+    shopt -u nullglob
+
+    if (( ${#jars[@]} == 0 )); then
+        echo "    (none)"
+        return 0
+    fi
+
+    for f in "${jars[@]}"; do
+        [ -f "$f" ] || continue
+        label=$(mods_format_jar_label "${f##*/}")
+        if [[ "$f" == *.disabled ]]; then
+            printf '    - %s%s%s\n' "$C_ERR" "$label" "$C_OFF"
+        else
+            printf '    - %s%s%s\n' "$C_OK" "$label" "$C_OFF"
+        fi
+    done
+}
+
 # Usage: install_mods [server_dir] [loader] [mc_version] [server_name] [server_port]
 install_mods() {
     local server_dir="${1:-}" loader="${2:-}" mc_version="${3:-}"

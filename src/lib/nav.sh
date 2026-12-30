@@ -4,7 +4,7 @@
 # Echoes: UP | DOWN | ENTER | ESC | CHAR
 nav_read_key() {
     local timeout="${1:-0.25}"
-    local key rest
+    local key rest seq
 
     IFS= read -rsn1 key || {
         printf 'ESC\n'
@@ -17,20 +17,30 @@ nav_read_key() {
             printf 'ESC\n'
             return 0
         }
+
         if [[ "$rest" == '[' || "$rest" == 'O' ]]; then
-            local code="" ch
-            while IFS= read -rsn1 -t 0.05 ch; do
-                code+="$ch"
-                [[ "$ch" =~ [A-Za-z~] ]] && break
+            seq="$rest"
+            local ch
+            while IFS= read -rsn1 -t 0.1 ch; do
+                seq+="$ch"
+                if [[ "$ch" =~ [A-Za-z~] ]]; then
+                    break
+                fi
             done
-            case "${code: -1}" in
-                A) printf 'UP\n'; return 0 ;;
-                B) printf 'DOWN\n'; return 0 ;;
-                *) printf 'ESC\n'; return 0 ;;
+
+            case "$seq" in
+                '[A'|'OA'|'['*A) printf 'UP\n'; return 0 ;;
+                '[B'|'OB'|'['*B) printf 'DOWN\n'; return 0 ;;
+                *)               printf 'ESC\n'; return 0 ;;
             esac
         fi
-        printf 'ESC\n'
-        return 0
+
+        # Handle raw/non-standard arrow sequences if split across bytes
+        case "$rest" in
+            'A') printf 'UP\n'; return 0 ;;
+            'B') printf 'DOWN\n'; return 0 ;;
+            *)   printf 'ESC\n'; return 0 ;;
+        esac
     fi
 
     case "$key" in

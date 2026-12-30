@@ -120,9 +120,27 @@ servers_discover() {
                         fi
                     fi
 
-                    # 4. Fallback: read version from jar filename (e.g. fabric-server-mc.1.21.4-...)
-                    if [ -z "$ver" ] || [ "$ver" = "unknown" ]; then
-                        ver=$(find "$entry_dir" -maxdepth 1 -name '*.jar' -printf '%f\n' | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1)
+                    # 4. Auto-detect server jar filename, normalize to server.jar, and fallback version
+                    local detected_jar="" detected_path="" target_jar="$entry_dir/server.jar"
+                    for candidate_jar in "$target_jar" "$entry_dir/fabric-server-launch.jar" "$entry_dir/run.jar"; do
+                        if [ -f "$candidate_jar" ]; then
+                            detected_path="$candidate_jar"
+                            detected_jar="${candidate_jar##*/}"
+                            break
+                        fi
+                    done
+                    if [ -z "$detected_path" ]; then
+                        detected_jar=$(find "$entry_dir" -maxdepth 1 -name '*.jar' ! -name '*installer*' -printf '%f\n' 2>/dev/null | sort | head -n 1)
+                        [ -n "$detected_jar" ] && detected_path="$entry_dir/$detected_jar"
+                    fi
+                    if [ -n "$detected_path" ] && [ "$detected_path" != "$target_jar" ] && [ ! -e "$target_jar" ]; then
+                        if mv "$detected_path" "$target_jar" 2>/dev/null; then
+                            detected_path="$target_jar"
+                            detected_jar="server.jar"
+                        fi
+                    fi
+                    if [ -n "$detected_jar" ] && { [ -z "$ver" ] || [ "$ver" = "unknown" ]; }; then
+                        ver=$(printf '%s\n' "$detected_jar" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1)
                     fi
 
                     ver="${ver:-unknown}"

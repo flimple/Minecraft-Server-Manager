@@ -44,12 +44,51 @@ _open_srv_find_jar() {
         fi
     done
 
-    candidate=$(find "$srv_dir" -maxdepth 1 -name '*.jar' ! -name '*installer*' 2>/dev/null | head -n 1)
-    [ -n "$candidate" ] && printf '%s\n' "$candidate"
+    candidate=$(find "$srv_dir" -maxdepth 1 -name '*.jar' ! -name '*installer*' 2>/dev/null | sort | head -n 1)
+    if [ -n "$candidate" ]; then
+        if [ ! -e "$srv_dir/server.jar" ] && mv "$candidate" "$srv_dir/server.jar" 2>/dev/null; then
+            printf '%s\n' "$srv_dir/server.jar"
+        else
+            printf '%s\n' "$candidate"
+        fi
+    fi
+}
+
+_open_srv_download_fabric_jar() {
+    local srv_dir="$1" mc_version="$2" meta_file="$1/server.meta.json"
+    local cfg_file="lib/server/servers_config.json"
+    local loader_ver installer_ver url tmp_jar
+
+    loader_ver=""
+    installer_ver="2.0.1"
+    if [ -f "$meta_file" ] && command -v jq >/dev/null 2>&1; then
+        loader_ver=$(jq -r '.loader // empty' "$meta_file" 2>/dev/null)
+    fi
+    if [ -z "$loader_ver" ] && [ -f "$cfg_file" ] && command -v jq >/dev/null 2>&1; then
+        loader_ver=$(jq -r '.fabric.loader // empty' "$cfg_file" 2>/dev/null)
+    fi
+    [ -z "$loader_ver" ] && loader_ver="0.20.1"
+
+    if [ -z "$mc_version" ] || [ "$mc_version" = "unknown" ]; then
+        echo "${C_ERR}Cannot auto-download Fabric jar: Minecraft version is unknown.${C_OFF}"
+        return 1
+    fi
+
+    url="https://meta.fabricmc.net/v2/versions/loader/${mc_version}/${loader_ver}/${installer_ver}/server/jar"
+    tmp_jar="$srv_dir/.server.jar.tmp"
+
+    echo "Downloading Fabric server launcher (${mc_version}, loader ${loader_ver})..."
+    if ! curl -fsSL --proto '=https' --retry 2 --connect-timeout 10 -A "minecraft-server-manager/1.0" -o "$tmp_jar" "$url"; then
+        rm -f "$tmp_jar"
+        echo "${C_ERR}Failed to download Fabric server jar from $url.${C_OFF}"
+        return 1
+    fi
+    mv -f "$tmp_jar" "$srv_dir/server.jar" || { rm -f "$tmp_jar"; return 1; }
+    printf '%s\n' "$srv_dir/server.jar"
 }
 
 _open_srv_start() {
-    local srv_dir="$1" srv_name="$2" ram_mb="$3"
+    local srv_dir="$1" srv_name="$2" ram_mb="$3" srv_type="${4:-fabric}" srv_version="${5:-}"
     local jar session log_file cmd
 
     if _open_srv_is_running "$srv_dir" "$srv_name"; then
@@ -75,6 +114,11 @@ _open_srv_start() {
         cmd="cd $(printf '%q' "$srv_dir") && exec ./run.sh"
     else
         jar=$(_open_srv_find_jar "$srv_dir")
+        if [ -z "$jar" ] && [ "${srv_type,,}" = "fabric" ]; then
+            if nav_confirm_yn "No server.jar found. Download Fabric server launcher now?"; then
+                jar=$(_open_srv_download_fabric_jar "$srv_dir" "$srv_version") || return 1
+            fi
+        fi
         if [ -z "$jar" ]; then
             echo "${C_ERR}No server .jar (or run.sh) found in $srv_dir.${C_OFF}"
             return 1
@@ -234,7 +278,7 @@ open_server_menu() {
                 return 0
                 ;;
             "1"|"start")
-                _open_srv_start "$srv_dir" "$srv_name" "$ram_mb"
+                _open_srv_start "$srv_dir" "$srv_name" "$ram_mb" "$srv_type" "$srv_version"
                 ;;
             "2"|"stop")
                 _open_srv_stop "$srv_dir" "$srv_name"
@@ -242,7 +286,7 @@ open_server_menu() {
             "3"|"restart")
                 _open_srv_stop "$srv_dir" "$srv_name"
                 sleep 2
-                _open_srv_start "$srv_dir" "$srv_name" "$ram_mb"
+                _open_srv_start "$srv_dir" "$srv_name" "$ram_mb" "$srv_type" "$srv_version"
                 ;;
             "4"|"cmd"|"console")
                 _open_srv_send_cmd "$srv_name"
@@ -260,10 +304,16 @@ open_server_menu() {
             "7"|"mods")
                 if [ "$srv_type" != "fabric" ] && [ "$srv_type" != "forge" ]; then
                     echo "${C_ERR}$srv_type servers do not support mods.${C_OFF}"
-                elif declare -F install_mods >/dev/null 2>&1; then
-                    install_mods "$srv_dir" "$srv_type" "$srv_version" "$srv_name" "$srv_port"
                 else
-                    echo "${C_ERR}install_mods is not loaded.${C_OFF}"
+                    clear
+                    display_sub_title "Mods"
+                    if declare -F mods_list_formatted >/dev/null 2>&1; then
+                        mods_list_formatted "$srv_dir"
+                        echo ""
+                    fi
+                    if declare -F install_mods >/dev/null 2>&1 && nav_confirm_yn "Search & install a mod from Modrinth?"; then
+                        install_mods "$srv_dir" "$srv_type" "$srv_version" "$srv_name" "$srv_port"
+                    fi
                 fi
                 ;;
         esac
