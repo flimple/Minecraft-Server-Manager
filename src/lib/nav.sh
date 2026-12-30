@@ -45,6 +45,7 @@ nav_read_key() {
 
     case "$key" in
         ''|$'\n'|$'\r') printf 'ENTER\n' ;;
+        $'\t')           printf 'TAB\n' ;;
         'w'|'W'|'k'|'K') printf 'UP\n' ;;
         's'|'S'|'j'|'J') printf 'DOWN\n' ;;
         'q'|'Q')         printf 'ESC\n' ;;

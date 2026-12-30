@@ -192,40 +192,40 @@ servers_select() {
         return 1
     fi
 
-    echo "${C_KEY}Detected servers:${C_OFF}"
+    local -a pick_labels=() pick_kinds=()
+    local -i custom_idx=-1
+
     for i in "${!SRV_DIRS[@]}"; do
         local status=""
         if (( ! SRV_EXISTS[i] )); then
-            status=" ${C_ERR}[missing folder]${C_OFF}"
+            status=" [missing folder]"
         elif (( require_mods )) && [ "${SRV_TYPES[i]}" != "fabric" ] && [ "${SRV_TYPES[i]}" != "forge" ]; then
-            status=" ${C_ERR}[no mod support]${C_OFF}"
+            status=" [no mod support]"
         fi
-        printf '  %s%d.%s %s (%s %s, :%s) -> %s%s\n' \
-            "$C_KEY" "$((i + 1))" "$C_OFF" \
-            "${SRV_NAMES[i]}" "${SRV_TYPES[i]}" "${SRV_VERSIONS[i]}" "${SRV_PORTS[i]}" \
-            "${SRV_DIRS[i]}" "$status"
+        pick_labels+=("${SRV_NAMES[i]} (${SRV_TYPES[i]} ${SRV_VERSIONS[i]}, :${SRV_PORTS[i]}) -> ${SRV_DIRS[i]}${status}")
+        pick_kinds+=("server")
     done
-    (( allow_custom )) && echo "  ${C_KEY}p.${C_OFF} Enter a custom server path"
-    echo ""
 
     if (( allow_custom )); then
-        read -r -p "Choose a server [1-${#SRV_DIRS[@]}, p for path, blank to cancel] : " choice || return 1
-    else
-        read -r -p "Choose a server [1-${#SRV_DIRS[@]}, blank to cancel] : " choice || return 1
-    fi
-    [ -z "$choice" ] && return 1
-
-    if (( allow_custom )) && [ "${choice,,}" = "p" ]; then
-        SRV_SEL_CUSTOM=1
-        return 2
+        custom_idx=${#pick_labels[@]}
+        pick_labels+=("Enter a custom server path")
+        pick_kinds+=("custom")
     fi
 
-    if [[ ! "$choice" =~ ^[1-9][0-9]*$ ]] || (( choice > ${#SRV_DIRS[@]} )); then
-        echo "${C_ERR}Invalid selection.${C_OFF}"
+    if ! declare -F nav_pick_list >/dev/null 2>&1; then
+        echo "${C_ERR}nav_pick_list is not loaded.${C_OFF}"
         return 1
     fi
 
-    idx=$((choice - 1))
+    if ! nav_pick_list "$(display_sub_title "Open Server")" 10 -- "${pick_labels[@]}"; then
+        return 1
+    fi
+
+    idx=$NAV_PICK_INDEX
+    if [ "${pick_kinds[$idx]}" = "custom" ]; then
+        SRV_SEL_CUSTOM=1
+        return 2
+    fi
     if (( ! SRV_EXISTS[idx] )); then
         echo "${C_ERR}Folder not found: ${SRV_DIRS[idx]}${C_OFF}"
         return 1

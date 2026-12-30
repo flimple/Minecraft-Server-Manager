@@ -377,7 +377,13 @@ open_server_menu() {
                     echo "${C_ERR}No logs/latest.log found yet.${C_OFF}"
                 fi
                 ;;
-            "6"|"prop"|"props")
+            "6"|"prop"|"props"|"edit prop")
+                clear
+                display_sub_title "Edit Properties"
+                if [ -f "$srv_dir/server.properties" ]; then
+                    grep -E '^(motd|server-port|online-mode|enable-command-block|max-players|difficulty|gamemode)=' "$srv_dir/server.properties" || true
+                    echo ""
+                fi
                 _open_srv_edit_prop "$srv_dir/server.properties"
                 ;;
             "7"|"mods")

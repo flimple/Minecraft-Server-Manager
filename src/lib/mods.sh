@@ -387,6 +387,136 @@ mods_list_formatted() {
     done
 }
 
+# Interactive browser with Tab switching between Discovery (paged) and Installed mods.
+mods_browser_menu() {
+    local results_json="$1" srv_name="$2" loader="$3" mc_version="$4" server_dir="$5" query="$6" srv_port="$7"
+    local -a ids=() slugs=() titles=() descs=() installed_files=()
+    local -i total_hits=0 page=0 per_page=8 total_pages=1 idx=0
+    local tab="discovery" key
+
+    mapfile -t ids    < <(jq -r '.hits[].project_id' <<< "$results_json")
+    mapfile -t slugs  < <(jq -r '.hits[].slug // ""' <<< "$results_json")
+    mapfile -t titles < <(jq -r '.hits[].title | gsub("[[:cntrl:]]"; " ")' <<< "$results_json")
+    mapfile -t descs  < <(jq -r '.hits[].description | gsub("[[:cntrl:]]"; " ")' <<< "$results_json")
+    total_hits=${#ids[@]}
+    (( total_hits > 0 )) && total_pages=$(( (total_hits + per_page - 1) / per_page ))
+
+    while true; do
+        clear
+        display_sub_title "Mods"
+        _mods_render_server_box "$srv_name" "$loader" "$mc_version" "$server_dir" "$srv_port"
+
+        if [ "$tab" = "discovery" ]; then
+            printf '  %sTab:%s [Discovery]  Installed   |  %sSearch:%s %s  (Page %d/%d)\n\n' \
+                "$C_KEY" "$C_OFF" "$C_KEY" "$C_OFF" "$query" "$((page + 1))" "$total_pages"
+
+            local start=$((page * per_page))
+            local end=$((start + per_page))
+            (( end > total_hits )) && end=$total_hits
+            (( idx < start )) && idx=$start
+            (( idx >= end )) && idx=$((end - 1))
+
+            local i cols max_desc
+            cols=$(tput cols 2>/dev/null)
+            (( cols == 0 )) && cols=80
+            for (( i = start; i < end; i++ )); do
+                max_desc=$((cols - 18 - ${#titles[i]}))
+                (( max_desc < 10 )) && max_desc=10
+                if (( i == idx )); then
+                    printf '  %s> %2d. %s%s  %s\n' "$C_OK" "$((i + 1))" "${titles[i]}" "$C_OFF" "${descs[i]:0:max_desc}"
+                else
+                    printf '    %s%2d.%s %s  %s\n' "$C_KEY" "$((i + 1))" "$C_OFF" "${titles[i]}" "${descs[i]:0:max_desc}"
+                fi
+            done
+
+            printf '\n  %s[↑/↓]%s move  %s[←/→ or n/p]%s page  %s[Tab]%s installed  %s[Enter]%s install  %s[Esc/Q]%s back\n' \
+                "$C_KEY" "$C_OFF" "$C_KEY" "$C_OFF" "$C_KEY" "$C_OFF" "$C_KEY" "$C_OFF" "$C_KEY" "$C_OFF"
+
+            key=$(nav_read_key)
+            case "$key" in
+                UP)
+                    (( idx > start )) && ((idx--)) || idx=$((end - 1))
+                    ;;
+                DOWN)
+                    (( idx < end - 1 )) && ((idx++)) || idx=$start
+                    ;;
+                'n'|'N'|']')
+                    page=$(( (page + 1) % total_pages ))
+                    idx=$((page * per_page))
+                    ;;
+                'p'|'P'|'[')
+                    page=$(( (page - 1 + total_pages) % total_pages ))
+                    idx=$((page * per_page))
+                    ;;
+                TAB)
+                    tab="installed"
+                    idx=0
+                    ;;
+                ENTER)
+                    MOD_PICK_ID="${ids[idx]}"
+                    MOD_PICK_TITLE="${titles[idx]}"
+                    MOD_PICK_SLUG="${slugs[idx]}"
+                    modrinth_install "$server_dir" "$loader" "$mc_version" "$MOD_PICK_ID" "$srv_name" "$srv_port"
+                    read -r -p "Press Enter to continue..." _ || return 0
+                    ;;
+                ESC)
+                    return 0
+                    ;;
+            esac
+        else
+            printf '  %sTab:%s  Discovery  [Installed]\n\n' "$C_KEY" "$C_OFF"
+            installed_files=()
+            if [ -d "$server_dir/mods" ]; then
+                shopt -s nullglob
+                installed_files=("$server_dir/mods"/*.jar "$server_dir/mods"/*.jar.disabled)
+                shopt -u nullglob
+            fi
+
+            local inst_count=${#installed_files[@]}
+            local inst_pages=$(( inst_count > 0 ? (inst_count + per_page - 1) / per_page : 1 ))
+            local start=$((page * per_page))
+            local end=$((start + per_page))
+            (( end > inst_count )) && end=$inst_count
+
+            if (( inst_count == 0 )); then
+                echo "  (no mods installed yet)"
+            else
+                local i label
+                for (( i = start; i < end; i++ )); do
+                    label=$(declare -F mods_format_jar_label >/dev/null 2>&1 && mods_format_jar_label "${installed_files[i]##*/}" || printf '%s' "${installed_files[i]##*/}")
+                    if [[ "${installed_files[i]}" == *.disabled ]]; then
+                        printf '  %s- %s%s\n' "$C_ERR" "$label" "$C_OFF"
+                    else
+                        printf '  %s- %s%s\n' "$C_OK" "$label" "$C_OFF"
+                    fi
+                done
+                printf '\n  Page %d/%d\n' "$((page + 1))" "$inst_pages"
+            fi
+
+            printf '\n  %s[Tab]%s discovery  %s[n/p]%s page  %s[Esc/Q]%s back\n' \
+                "$C_KEY" "$C_OFF" "$C_KEY" "$C_OFF" "$C_KEY" "$C_OFF"
+
+            key=$(nav_read_key)
+            case "$key" in
+                TAB)
+                    tab="discovery"
+                    page=0
+                    idx=0
+                    ;;
+                'n'|'N'|']')
+                    (( inst_count > 0 )) && page=$(( (page + 1) % inst_pages ))
+                    ;;
+                'p'|'P'|'[')
+                    (( inst_count > 0 )) && page=$(( (page - 1 + inst_pages) % inst_pages ))
+                    ;;
+                ESC)
+                    return 0
+                    ;;
+            esac
+        fi
+    done
+}
+
 # Usage: install_mods [server_dir] [loader] [mc_version] [server_name] [server_port]
 install_mods() {
     local server_dir="${1:-}" loader="${2:-}" mc_version="${3:-}"
@@ -460,9 +590,6 @@ install_mods() {
             continue
         fi
 
-        if _mods_pick_result "$results" "$srv_name" "$loader" "$mc_version" "$server_dir" "$query" "$srv_port"; then
-            modrinth_install "$server_dir" "$loader" "$mc_version" "$MOD_PICK_ID" "$srv_name" "$srv_port"
-            read -r -p "Press Enter to continue..." _ || return 0
-        fi
+        mods_browser_menu "$results" "$srv_name" "$loader" "$mc_version" "$server_dir" "$query" "$srv_port"
     done
 }
