@@ -1,4 +1,5 @@
 #!/bin/bash
+
 declare -i descriptions=1
 if [ ! -d "data/" ]; then
     create_folder "data/"
@@ -9,7 +10,7 @@ else
     descriptions=$(< "data/ui_desc.dat")
     [[ "$descriptions" =~ ^[01]$ ]] || descriptions=1
 fi
-declare -r CONFIG_FILE="lib/server/nav_config.json"
+declare -r UI_CONFIG_FILE="${UI_CONFIG_FILE:-${NAV_CONFIG_FILE:-lib/server/nav_config.json}}"
 
 # Only the 16 basic colors, the console of a server has no more. Off when piped or when NO_COLOR is set.
 if [ -t 1 ] && [ -z "$NO_COLOR" ]; then
@@ -21,7 +22,6 @@ toggle_desc() {
     echo "$descriptions" > "data/ui_desc.dat"
     return 0
 }
-
 
 display_app_title() {
     echo "┌────────────────────────────────────────────────────────┐"
@@ -47,7 +47,7 @@ box_row() {
         "$text_width" "${2:0:text_width}" "$C_BOX" "$C_OFF"
 }
 
-open_box(){
+open_box() {
     local -i cols
     cols=$(tput cols 2>/dev/null)
     # Serial consoles report 0 columns.
@@ -60,17 +60,17 @@ open_box(){
 
 display_title() {
     local title="$1"
-    title="${1:-MINECRAFT}"
-    title="${1^^}"
+    title="${title:-MINECRAFT}"
+    title="${title^^}"
     printf '%s' "$C_TITLE"
     if command -v figlet >/dev/null 2>&1; then figlet -f slant "$title"; else echo "$title"; fi
     printf '%s' "$C_OFF"
     return 0
 }
 
-display_sub_title(){
+display_sub_title() {
     local sub="$1"
-    sub="${1:-Server Management}"
+    sub="${sub:-Server Management}"
     printf '%s' "$C_TITLE"
     if command -v figlet >/dev/null 2>&1; then figlet -f small "$sub"; else echo "$sub"; fi
     printf '%s' "$C_OFF"
@@ -82,148 +82,28 @@ close_box() {
     return 0
 }
 
-# Crucial variables
-declare -i navigation_level=0
-declare -i last_nav_level=0
-declare -A nav_commands=( 
-    ["refresh"]=continue
-    ["exit"]=break 
-    ["servers"]="change_nav_level 1" 
-    ["backups"]="change_nav_level 2" 
-    ["options"]="change_nav_level 3" 
-    ["menu"]="change_nav_level 0" 
-    ["back"]="go_back_nav_level" 
-    ["desc"]=toggle_desc
-    ["descriptions"]=toggle_desc
-    ["mods"]=install_mods
-    ["create"]=create_server_menu
-    ["open"]=open_server_menu
-)
-declare -r nav_commands
-
-analyze_input() {
-    local input="${1,,}"
-    local resolved=""
-
-    # 1. Exact match in nav_commands
-    if [ -n "${nav_commands[$input]+x}" ]; then
-        printf '%s\n' "${nav_commands[$input]}"
-        return 0
-    fi
-
-    # 2. Match button name or abrv for the current navigation level
-    if [ -f "$CONFIG_FILE" ] && command -v jq >/dev/null 2>&1; then
-        resolved=$(jq -r --arg lvl "$navigation_level" --arg inp "$input" '
-            .[$lvl].buttons // {}
-            | to_entries[]
-            | select(.key == $inp or ((.value.abrv // []) | index($inp) != null))
-            | .key
-        ' "$CONFIG_FILE" | head -n 1)
-    fi
-
-    if [ -n "$resolved" ] && [ -n "${nav_commands[$resolved]+x}" ]; then
-        printf '%s\n' "${nav_commands[$resolved]}"
-        return 0
-    fi
-
-    return 0
-}
-
-# Needs to be below the nav_level var
 display_current_level() {
+    local cfg="$UI_CONFIG_FILE"
+    local lvl="${navigation_level:-0}"
+    local -a pre_load_actions=() post_load_actions=()
+    local action display description
+
     # Preload actions
-    mapfile -t pre_load_actions < <(jq -r --arg lvl "$navigation_level" '.[$lvl].button_pre_load_actions[]' "$CONFIG_FILE")
+    mapfile -t pre_load_actions < <(jq -r --arg lvl "$lvl" '.[$lvl].button_pre_load_actions[]' "$cfg" 2>/dev/null)
     for action in "${pre_load_actions[@]}"; do
         $action
     done
 
     # Buttons display
-    local display description
     while IFS=$'\t' read -r display description; do
         (( descriptions )) || description=""
         box_row "$display" "$description"
-    done < <(jq -r --arg lvl "$navigation_level" '.[$lvl].buttons[] | [.display, .description] | @tsv' "$CONFIG_FILE")
+    done < <(jq -r --arg lvl "$lvl" '.[$lvl].buttons[] | [.display, .description] | @tsv' "$cfg" 2>/dev/null)
 
     # Postload actions
-    mapfile -t post_load_actions < <(jq -r --arg lvl "$navigation_level" '.[$lvl].button_post_load_actions[]' "$CONFIG_FILE")
+    mapfile -t post_load_actions < <(jq -r --arg lvl "$lvl" '.[$lvl].button_post_load_actions[]' "$cfg" 2>/dev/null)
     for action in "${post_load_actions[@]}"; do
         $action
-    done
-    return 0
-}
-
-change_nav_level() {
-    local new_level="$1"
-    last_nav_level="$navigation_level"
-    navigation_level="$new_level"
-    return 0
-}
-
-go_back_nav_level() {
-    local temp="$navigation_level"
-    navigation_level="$last_nav_level"
-    last_nav_level="$temp"
-    return 0
-}
-
-launch_navigation() {
-    clear
-    navigation_level=0
-
-    local input="" command=""
-
-    while true; do
-        if declare -F nav_pick_list >/dev/null 2>&1 && [ -f "$CONFIG_FILE" ] && command -v jq >/dev/null 2>&1; then
-            local -a lvl_keys=() lvl_labels=()
-            local key display desc title_text
-
-            while IFS=$'\t' read -r key display desc; do
-                (( descriptions )) || desc=""
-                lvl_keys+=("$key")
-                if [ -n "$desc" ]; then
-                    lvl_labels+=("$display — $desc")
-                else
-                    lvl_labels+=("$display")
-                fi
-            done < <(jq -r --arg lvl "$navigation_level" '
-                .[$lvl].buttons // {}
-                | to_entries[]
-                | [.key, (.value.display // .key), (.value.description // "")]
-                | @tsv
-            ' "$CONFIG_FILE" 2>/dev/null)
-
-            if (( ${#lvl_keys[@]} > 0 )); then
-                title_text=$(jq -r --arg lvl "$navigation_level" '.[$lvl].title // "MCSM"' "$CONFIG_FILE" 2>/dev/null)
-                if nav_pick_list "$(display_title "$title_text")" 10 -- "${lvl_labels[@]}"; then
-                    input="${lvl_keys[$NAV_PICK_INDEX]}"
-                else
-                    # Esc/Q: go back if not at root, otherwise refresh
-                    if (( navigation_level != 0 )); then
-                        go_back_nav_level
-                        continue
-                    fi
-                    input="refresh"
-                fi
-
-                command=$(analyze_input "$input")
-                if [ -z "$command" ]; then
-                    echo "${C_ERR}The command '$input' is not available.${C_OFF}"
-                    read -r -p "Press Enter to continue..." _ || return 0
-                    continue
-                fi
-                $command
-                continue
-            fi
-        fi
-
-        # Fallback only if nav_pick_list / jq / config is unavailable
-        open_box
-        display_current_level
-        close_box
-        read -r -p "> Enter a command [default : refresh] : " input || return 0
-        [ -z "$input" ] && input="refresh"
-        command=$(analyze_input "$input")
-        [ -n "$command" ] && $command
     done
     return 0
 }
