@@ -121,7 +121,7 @@ launch_navigation() {
                     go_back_nav_level
                     continue
                 else
-                    input="refresh"
+                    input="exit"
                 fi
 
                 command=$(analyze_input "$input")

@@ -40,10 +40,10 @@ create_server_menu() {
     local config_file="lib/server/servers_config.json"
     local servers_root servers_dat
     local -a server_types=()
-    local type_choice server_type default_version mc_version
-    local server_name safe_name port ram_mb eula_choice target_dir meta_file
+    local type_choice server_type default_version mc_version default_loader loader_ver
+    local server_name safe_name port ram_mb eula_choice target_dir meta_file header
 
-    display_sub_title "Create Server"
+    header="$(display_sub_title "Create Server")"
 
     if [ ! -f "$config_file" ]; then
         echo "${C_ERR}Missing $config_file.${C_OFF}"
@@ -64,7 +64,7 @@ create_server_menu() {
         type_labels+=("$t (default version: $v)")
     done
 
-    if ! nav_pick_list "Select server type:" "${#type_labels[@]}" -- "${type_labels[@]}"; then
+    if ! nav_pick_list "$header" "${#type_labels[@]}" -- "${type_labels[@]}"; then
         echo "Cancelled."
         return 0
     fi
@@ -75,35 +75,98 @@ create_server_menu() {
         return 1
     fi
 
-    default_version=$(jq -r --arg k "$server_type" '.[$k].latest_version // ""' "$config_file")
-    read -r -p "Minecraft version [default: ${default_version:-latest}] : " mc_version || return 0
-    mc_version="${mc_version:-$default_version}"
+    # Minecraft version picker (arrows or custom manual input)
+    default_version=$(jq -r --arg k "$server_type" '.[$k].latest_version // "1.21.4"' "$config_file")
+    local -a ver_options=("$default_version (default)" "1.21.4" "1.21.1" "1.20.4" "1.20.1" "1.19.4" "Custom (type manually)")
+    local -a ver_values=("$default_version" "1.21.4" "1.21.1" "1.20.4" "1.20.1" "1.19.4" "__CUSTOM__")
+
+    if ! nav_pick_list "$(printf '%s\n%s' "$header" "Select Minecraft version ($server_type):")" 10 -- "${ver_options[@]}"; then
+        echo "Cancelled."
+        return 0
+    fi
+    if [ "${ver_values[$NAV_PICK_INDEX]}" = "__CUSTOM__" ]; then
+        read -r -p "Minecraft version [default: $default_version] : " mc_version || return 0
+        mc_version="${mc_version:-$default_version}"
+    else
+        mc_version="${ver_values[$NAV_PICK_INDEX]}"
+    fi
     if [[ ! "$mc_version" =~ ^[A-Za-z0-9._-]+$ ]]; then
         echo "${C_ERR}Invalid Minecraft version.${C_OFF}"
         return 1
     fi
 
-    read -r -p "Server name (e.g. survival-smp) : " server_name || return 0
+    # Loader version picker for modded server types
+    loader_ver=""
+    default_loader=$(jq -r --arg k "$server_type" '.[$k].loader // ""' "$config_file")
+    if [ "$server_type" = "fabric" ] || [ "$server_type" = "forge" ]; then
+        local -a loader_options=() loader_values=()
+        if [ -n "$default_loader" ]; then
+            loader_options+=("$default_loader (default)")
+            loader_values+=("$default_loader")
+        fi
+        loader_options+=("latest" "Custom (type manually)")
+        loader_values+=("latest" "__CUSTOM__")
+
+        if ! nav_pick_list "$(printf '%s\n%s' "$header" "Select $server_type loader version:")" 10 -- "${loader_options[@]}"; then
+            echo "Cancelled."
+            return 0
+        fi
+        if [ "${loader_values[$NAV_PICK_INDEX]}" = "__CUSTOM__" ]; then
+            read -r -p "Loader version [default: ${default_loader:-latest}] : " loader_ver || return 0
+            loader_ver="${loader_ver:-$default_loader}"
+        else
+            loader_ver="${loader_values[$NAV_PICK_INDEX]}"
+        fi
+    fi
+
+    clear
+    printf '%s\n\n' "$header"
+    read -r -p "Server name (e.g. survival-smp) [blank to cancel] : " server_name || return 0
+    [ -z "$server_name" ] && { echo "Cancelled."; return 0; }
     safe_name=$(printf '%s' "$server_name" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-//;s/-$//')
     if [ -z "$safe_name" ]; then
         echo "${C_ERR}Invalid server name.${C_OFF}"
         return 1
     fi
 
-    read -r -p "Server port [default: 25565] : " port || return 0
-    port="${port:-25565}"
+    # Port picker (arrows or custom manual input)
+    local -a port_options=("25565 (default)" "25566" "25567" "25568" "Custom (type manually)")
+    local -a port_values=("25565" "25566" "25567" "25568" "__CUSTOM__")
+    if ! nav_pick_list "$(printf '%s\n%s' "$header" "Select server port:")" 10 -- "${port_options[@]}"; then
+        echo "Cancelled."
+        return 0
+    fi
+    if [ "${port_values[$NAV_PICK_INDEX]}" = "__CUSTOM__" ]; then
+        read -r -p "Server port [default: 25565] : " port || return 0
+        port="${port:-25565}"
+    else
+        port="${port_values[$NAV_PICK_INDEX]}"
+    fi
     if [[ ! "$port" =~ ^[0-9]+$ ]] || (( port < 1024 || port > 65535 )); then
         echo "${C_ERR}Port must be between 1024 and 65535.${C_OFF}"
         return 1
     fi
 
-    read -r -p "Memory allocation in MB [default: 4096] : " ram_mb || return 0
-    ram_mb="${ram_mb:-4096}"
+    # RAM picker (arrows or custom manual input)
+    local -a ram_options=("2048 MB (2 GB)" "4096 MB (4 GB, default)" "6144 MB (6 GB)" "8192 MB (8 GB)" "Custom (type manually)")
+    local -a ram_values=("2048" "4096" "6144" "8192" "__CUSTOM__")
+    if ! nav_pick_list "$(printf '%s\n%s' "$header" "Select RAM allocation:")" 10 -- "${ram_options[@]}"; then
+        echo "Cancelled."
+        return 0
+    fi
+    if [ "${ram_values[$NAV_PICK_INDEX]}" = "__CUSTOM__" ]; then
+        read -r -p "Memory allocation in MB [default: 4096] : " ram_mb || return 0
+        ram_mb="${ram_mb:-4096}"
+    else
+        ram_mb="${ram_values[$NAV_PICK_INDEX]}"
+    fi
     if [[ ! "$ram_mb" =~ ^[0-9]+$ ]] || (( ram_mb < 512 )); then
         echo "${C_ERR}RAM must be at least 512 MB.${C_OFF}"
         return 1
     fi
 
+    clear
+    printf '%s\n\n' "$header"
     if nav_confirm_yn "Accept Minecraft EULA?"; then
         eula_choice="y"
     else
@@ -121,6 +184,7 @@ create_server_menu() {
     echo ""
     echo "  Type:    $server_type"
     echo "  Version: $mc_version"
+    [ -n "$loader_ver" ] && echo "  Loader:  $loader_ver"
     echo "  Name:    $safe_name"
     echo "  Port:    $port"
     echo "  RAM:     ${ram_mb}M"
@@ -146,11 +210,12 @@ create_server_menu() {
         --arg name "$safe_name" \
         --arg type "$server_type" \
         --arg version "$mc_version" \
+        --arg loader "$loader_ver" \
         --argjson port "$port" \
         --argjson ram_mb "$ram_mb" \
         --arg dir "$target_dir" \
         --arg created_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-        '{name: $name, type: $type, version: $version, port: $port, ram_mb: $ram_mb, dir: $dir, created_at: $created_at}' \
+        '{name: $name, type: $type, version: $version, loader: $loader, port: $port, ram_mb: $ram_mb, dir: $dir, created_at: $created_at}' \
         > "$meta_file"
 
     servers_dat="data/servers.dat"
