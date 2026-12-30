@@ -87,13 +87,22 @@ _open_srv_download_fabric_jar() {
     printf '%s\n' "$srv_dir/server.jar"
 }
 
-_open_srv_start() {
-    local srv_dir="$1" srv_name="$2" ram_mb="$3" srv_type="${4:-fabric}" srv_version="${5:-}"
-    local jar session log_file cmd
 
-    if _open_srv_is_running "$srv_dir" "$srv_name"; then
-        echo "${C_KEY}$srv_name is already running.${C_OFF}"
-        return 0
+_open_srv_start() {
+    local srv_dir="$1" srv_name="$2" ram_mb="$3"
+    local srv_type="${4:-fabric}" srv_version="${5:-}"
+    local jar="" session cmd
+
+    # tmux is required for this workflow.
+    if ! command -v tmux >/dev/null 2>&1; then
+        echo "${C_ERR}tmux is not installed. Install it before starting servers.${C_OFF}"
+        return 1
+    fi
+
+    # If already running, attach instead of creating another session.
+    if tmux has-session -t "$(_open_srv_session_name "$srv_name")" 2>/dev/null; then
+        _open_srv_attach "$srv_name"
+        return $?
     fi
 
     if ! command -v java >/dev/null 2>&1; then
@@ -103,41 +112,143 @@ _open_srv_start() {
 
     if [ -f "$srv_dir/eula.txt" ] && ! grep -qE '^eula=true\s*$' "$srv_dir/eula.txt"; then
         echo "${C_ERR}eula.txt is not set to true in $srv_dir.${C_OFF}"
-        nav_confirm_yn "Accept EULA now?" && printf 'eula=true\n' > "$srv_dir/eula.txt" || return 1
+        nav_confirm_yn "Accept EULA now?" || return 1
+        printf 'eula=true\n' > "$srv_dir/eula.txt"
     fi
 
     mkdir -p "$srv_dir/logs"
-    log_file="$srv_dir/logs/latest-wrapper.log"
     session=$(_open_srv_session_name "$srv_name")
 
-    if [ -x "$srv_dir/run.sh" ]; then
-        cmd="cd $(printf '%q' "$srv_dir") && exec ./run.sh"
-    else
+    # Find the server executable.
+    if [ ! -x "$srv_dir/run.sh" ]; then
         jar=$(_open_srv_find_jar "$srv_dir")
+
         if [ -z "$jar" ] && [ "${srv_type,,}" = "fabric" ]; then
             if nav_confirm_yn "No server.jar found. Download Fabric server launcher now?"; then
                 jar=$(_open_srv_download_fabric_jar "$srv_dir" "$srv_version") || return 1
             fi
         fi
+
         if [ -z "$jar" ]; then
-            echo "${C_ERR}No server .jar (or run.sh) found in $srv_dir.${C_OFF}"
+            echo "${C_ERR}No server .jar (or executable run.sh) found in $srv_dir.${C_OFF}"
             return 1
         fi
-        cmd="cd $(printf '%q' "$srv_dir") && exec java -Xms${ram_mb}M -Xmx${ram_mb}M -jar $(printf '%q' "$jar") nogui"
     fi
 
-    if command -v tmux >/dev/null 2>&1; then
-        tmux new-session -d -s "$session" "$cmd"
-        echo "${C_OK}Started '$srv_name' in tmux session '$session'.${C_OFF}"
-    elif command -v screen >/dev/null 2>&1; then
-        screen -dmS "$session" bash -lc "$cmd"
-        echo "${C_OK}Started '$srv_name' in screen session '$session'.${C_OFF}"
-    else
-        nohup bash -lc "$cmd" >> "$log_file" 2>&1 &
-        echo "$!" > "$(_open_srv_pid_file "$srv_dir")"
-        echo "${C_OK}Started '$srv_name' in background (PID $!).${C_OFF}"
+    # Generate a persistent launcher inside the server directory.
+    cat > "$srv_dir/.msm-run.sh" <<'RUNNER'
+#!/usr/bin/env bash
+
+cd -- "$(dirname -- "$0")" || exit 1
+
+ram_mb="${1:-4096}"
+jar="${2:-}"
+log_file="logs/msm.log"
+
+mkdir -p logs
+
+{
+    echo ""
+    echo "=================================================="
+    echo "Server session started: $(date '+%Y-%m-%d %H:%M:%S')"
+    echo "RAM: ${ram_mb} MB"
+    echo "=================================================="
+} >> "$log_file"
+
+echo "Starting Minecraft server..."
+echo "Output is being recorded in logs/msm.log."
+echo ""
+
+if [ -x "./run.sh" ]; then
+    ./run.sh 2>&1 | tee -a "$log_file"
+    server_status=${PIPESTATUS[0]}
+else
+    java -Xms"${ram_mb}"M -Xmx"${ram_mb}"M -jar "$jar" nogui 2>&1 | tee -a "$log_file"
+    server_status=${PIPESTATUS[0]}
+fi
+
+echo "" | tee -a "$log_file"
+
+if (( server_status == 0 )); then
+    message="Server process exited normally."
+else
+    message="SERVER CRASHED OR EXITED WITH ERROR (code: $server_status)."
+fi
+
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] $message" | tee -a "$log_file"
+
+echo ""
+echo "Server process has ended."
+echo "Exit code: $server_status"
+echo "The tmux session will remain open."
+echo ""
+
+read -r -p "Press Enter to close this session..." _
+
+exec bash -i
+RUNNER
+
+    if [ $? -ne 0 ]; then
+        echo "${C_ERR}Failed to create server launcher.${C_OFF}"
+        return 1
     fi
+
+    # Construct the tmux command safely.
+    printf -v cmd 'bash .msm-run.sh %q %q' "$ram_mb" "$jar"
+
+    if ! tmux new-session -d -s "$session" -c "$srv_dir" "$cmd"; then
+        echo "${C_ERR}Failed to create tmux session.${C_OFF}"
+        return 1
+    fi
+
+    echo "${C_OK}Server session created. Attaching...${C_OFF}"
+
+    # Attach immediately. Ctrl+B followed by D detaches.
+    _open_srv_attach "$srv_name"
 }
+
+
+# Attach to an existing server session.
+_open_srv_attach() {
+    local srv_name="$1"
+    local session
+
+    session=$(_open_srv_session_name "$srv_name")
+
+    if ! command -v tmux >/dev/null 2>&1; then
+        echo "${C_ERR}tmux is not installed.${C_OFF}"
+        return 1
+    fi
+
+    if ! tmux has-session -t "$session" 2>/dev/null; then
+        echo "${C_ERR}No tmux session exists for $srv_name.${C_OFF}"
+        return 1
+    fi
+
+    tmux attach-session -t "$session"
+}
+
+# Display the custom manager log.
+_open_srv_view_log() {
+    local srv_dir="$1"
+    local log_file="$srv_dir/logs/msm.log"
+
+    clear
+    display_sub_title "Server Custom Log"
+
+    if [ ! -f "$log_file" ]; then
+        echo "${C_ERR}No custom log exists yet.${C_OFF}"
+    else
+        echo "File: $log_file"
+        echo "---------------------------------------------"
+        tail -n 100 "$log_file"
+        echo "---------------------------------------------"
+    fi
+
+    read -r -p "Press Enter to return..." _
+}
+
+
 
 _open_srv_stop() {
     local srv_dir="$1" srv_name="$2"
@@ -355,6 +466,7 @@ _open_srv_edit_prop() {
     done
 }
 
+
 open_server_menu() {
     local srv_name srv_type srv_version srv_port srv_dir ram_mb meta_file action status_label
 
@@ -374,7 +486,9 @@ open_server_menu() {
     srv_port="$SRV_SEL_PORT"
     srv_dir="$SRV_SEL_DIR"
     ram_mb="4096"
+
     meta_file="$srv_dir/server.meta.json"
+
     if [ -f "$meta_file" ] && command -v jq >/dev/null 2>&1; then
         ram_mb=$(jq -r '.ram_mb // 4096' "$meta_file" 2>/dev/null)
     fi
@@ -382,6 +496,7 @@ open_server_menu() {
     while true; do
         clear
         display_sub_title "$srv_name"
+
         if _open_srv_is_running "$srv_dir" "$srv_name"; then
             status_label="${C_OK}RUNNING${C_OFF}"
         else
@@ -398,70 +513,91 @@ open_server_menu() {
             "start"
             "stop"
             "restart"
+        )
+
+        # Attach is only available while the tmux session exists.
+        if command -v tmux >/dev/null 2>&1 &&
+            tmux has-session -t "$(_open_srv_session_name "$srv_name")" 2>/dev/null; then
+            menu_actions+=("attach")
+        fi
+
+        menu_actions+=(
             "console cmd"
             "tail logs"
+            "custom log"
             "edit prop"
             "mods"
             "refresh"
             "back"
         )
+
         local header
         header=$(printf '%s\n' \
             "$(display_sub_title "$srv_name")" \
             "status: $status_label | $srv_type $srv_version (RAM ${ram_mb}M, :$srv_port) | $srv_dir")
 
-        if ! nav_pick_list "$header" 9 -- "${menu_actions[@]}"; then
+        if ! nav_pick_list "$header" "${#menu_actions[@]}" -- "${menu_actions[@]}"; then
             clear
             return 0
         fi
+
         action="${menu_actions[$NAV_PICK_INDEX]}"
 
         case "$action" in
-            ""|"r"|"refresh")
-                continue
-                ;;
-            "0"|"b"|"back"|"exit")
-                clear
-                return 0
-                ;;
-            "1"|"start")
+            "start")
                 _open_srv_start "$srv_dir" "$srv_name" "$ram_mb" "$srv_type" "$srv_version"
                 ;;
-            "2"|"stop")
+            "stop")
                 _open_srv_stop "$srv_dir" "$srv_name"
                 ;;
-            "3"|"restart")
+            "restart")
                 _open_srv_stop "$srv_dir" "$srv_name"
                 sleep 2
                 _open_srv_start "$srv_dir" "$srv_name" "$ram_mb" "$srv_type" "$srv_version"
                 ;;
-            "4"|"cmd"|"console")
+            "attach")
+                _open_srv_attach "$srv_name"
+                ;;
+            "console cmd")
                 _open_srv_send_cmd "$srv_name"
                 ;;
-            "5"|"logs"|"log")
+            "tail logs")
                 if [ -f "$srv_dir/logs/latest.log" ]; then
                     tail -n 30 "$srv_dir/logs/latest.log"
                 else
                     echo "${C_ERR}No logs/latest.log found yet.${C_OFF}"
                 fi
                 ;;
-           "6"|"prop"|"props"|"edit prop")
+            "custom log")
+                _open_srv_view_log "$srv_dir"
+                ;;
+            "edit prop")
                 _open_srv_edit_prop "$srv_dir/server.properties"
                 ;;
-            "7"|"mods")
+            "mods")
                 if [ "$srv_type" != "fabric" ] && [ "$srv_type" != "forge" ]; then
                     echo "${C_ERR}$srv_type servers do not support mods.${C_OFF}"
                 else
                     clear
                     display_sub_title "Mods"
+
                     if declare -F mods_list_formatted >/dev/null 2>&1; then
                         mods_list_formatted "$srv_dir"
                         echo ""
                     fi
-                    if declare -F install_mods >/dev/null 2>&1 && nav_confirm_yn "Search & install a mod from Modrinth?"; then
+
+                    if declare -F install_mods >/dev/null 2>&1 &&
+                        nav_confirm_yn "Search & install a mod from Modrinth?"; then
                         install_mods "$srv_dir" "$srv_type" "$srv_version" "$srv_name" "$srv_port"
                     fi
                 fi
+                ;;
+            "refresh")
+                continue
+                ;;
+            "back")
+                clear
+                return 0
                 ;;
         esac
 

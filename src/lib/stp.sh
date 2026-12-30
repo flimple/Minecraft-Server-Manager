@@ -55,7 +55,7 @@ jq -n --arg root "$resolved_target" '{version: "0.0.1", setup: true, servers_roo
 echo "Updating libraries..."
 sudo apt update
 echo "Installing dependencies.."
-sudo apt install -y figlet curl jq
+sudo apt install -y figlet curl jq tmux
 
 echo "The setup was successfully completed."
 read -p "Do you wish to open the --Minecraft Servers Manager-- now ? (y/n) [default is no] : " open_confirmation
