@@ -82,7 +82,7 @@
                 "abrv" : [ "md", "5" ]
             }
         },
-        "button_pre_load_actions" : ["display_sub_title", "open_box"],
+        "button_pre_load_actions" : ["display_sub_title Servers", "open_box"],
         "button_post_load_actions" : ["close_box"]
     },
     "2" : {

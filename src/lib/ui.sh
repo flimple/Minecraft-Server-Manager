@@ -1,10 +1,8 @@
 #!/bin/bash
 
 declare -i descriptions=1
-if [ ! -d "data/" ]; then
-    create_folder "data/"
-    echo 0 > "data/ui_desc.dat"
-elif [ ! -f "data/ui_desc.dat" ]; then
+mkdir -p "data"
+if [ ! -f "data/ui_desc.dat" ]; then
     echo 1 > "data/ui_desc.dat"
 else
     descriptions=$(< "data/ui_desc.dat")

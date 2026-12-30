@@ -413,12 +413,22 @@ mods_browser_menu() {
             local start=$((page * per_page))
             local end=$((start + per_page))
             (( end > total_hits )) && end=$total_hits
-            (( idx < start )) && idx=$start
-            (( idx >= end )) && idx=$((end - 1))
+            local page_len=$((end - start))
+            if (( page_len <= 0 )); then
+                page=0
+                start=0
+                end=$(( per_page < total_hits ? per_page : total_hits ))
+                page_len=$((end - start))
+            fi
+            if (( idx < start || idx >= end )); then
+                idx=$start
+            fi
 
-            local i cols max_desc
-            cols=$(tput cols 2>/dev/null)
-            (( cols == 0 )) && cols=80
+            local i cols="${COLUMNS:-0}" max_desc
+            if (( cols <= 0 )); then
+                cols=$(tput cols 2>/dev/null || echo 80)
+            fi
+            (( cols <= 0 )) && cols=80
             for (( i = start; i < end; i++ )); do
                 max_desc=$((cols - 18 - ${#titles[i]}))
                 (( max_desc < 10 )) && max_desc=10
@@ -432,13 +442,21 @@ mods_browser_menu() {
             printf '\n  %s[↑/↓]%s move  %s[←/→ or n/p]%s page  %s[Tab]%s installed  %s[Enter]%s install  %s[Esc/Q]%s back\n' \
                 "$C_KEY" "$C_OFF" "$C_KEY" "$C_OFF" "$C_KEY" "$C_OFF" "$C_KEY" "$C_OFF" "$C_KEY" "$C_OFF"
 
-            key=$(nav_read_key)
+            key=$(nav_read_key 0.05)
             case "$key" in
                 UP)
-                    (( idx > start )) && ((idx--)) || idx=$((end - 1))
+                    if (( idx > start )); then
+                        idx=$((idx - 1))
+                    else
+                        idx=$((end - 1))
+                    fi
                     ;;
                 DOWN)
-                    (( idx < end - 1 )) && ((idx++)) || idx=$start
+                    if (( idx + 1 < end )); then
+                        idx=$((idx + 1))
+                    else
+                        idx=$start
+                    fi
                     ;;
                 'n'|'N'|']')
                     page=$(( (page + 1) % total_pages ))

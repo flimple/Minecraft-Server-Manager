@@ -12,8 +12,6 @@ fi
 
 # Argument management
 arg1="${1:-false}"
-arg2="${2:-false}"
-arg3="${3:-false}"
 
 # Setup logic
 if [ "$arg1" = "setup" ]; then
@@ -39,10 +37,7 @@ fi
 # Ui or quick commands exectuion check.
 if [ "$arg1" = "false" ]; then
     # The app will take control of the terminal and how it looks
-    clear
     source lib/ui.sh
-    echo "Initializing the MSM view interface."
-    sleep 2
     launch_navigation
     exit 0
 else

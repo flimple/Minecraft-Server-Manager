@@ -266,25 +266,93 @@ _open_srv_send_cmd() {
 }
 
 _open_srv_edit_prop() {
-    local props_file="$1" key val tmp_file
+    local props_file="$1" key current_val val tmp_file choice
+    local -a common_keys=(
+        "motd"
+        "server-port"
+        "gamemode"
+        "difficulty"
+        "max-players"
+        "online-mode"
+        "enable-command-block"
+        "view-distance"
+        "simulation-distance"
+        "pvp"
+        "spawn-protection"
+        "white-list"
+    )
 
     if [ ! -f "$props_file" ]; then
         echo "${C_ERR}server.properties not found at $props_file.${C_OFF}"
         return 1
     fi
 
-    read -r -p "Property key (e.g. motd, max-players, online-mode) : " key || return 0
-    [[ "$key" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "${C_ERR}Invalid key.${C_OFF}"; return 1; }
-    read -r -p "New value for $key : " val || return 0
+    while true; do
+        clear
+        display_sub_title "Server Properties"
+        open_box
+        box_row "file" "$props_file"
+        close_box
 
-    tmp_file=$(mktemp) || return 1
-    awk -v k="$key" -v v="$val" '
-        BEGIN { updated = 0 }
-        $0 ~ ("^" k "=") { print k "=" v; updated = 1; next }
-        { print }
-        END { if (!updated) print k "=" v }
-    ' "$props_file" > "$tmp_file" && mv "$tmp_file" "$props_file"
-    echo "${C_OK}Updated $key in server.properties.${C_OFF}"
+        local i=1 k v
+        for k in "${common_keys[@]}"; do
+            v=$(awk -F= -v target="$k" '$1 == target { sub(/^[^=]*=/, ""); print; exit }' "$props_file")
+            printf '  %s%2d.%s %-22s = %s%s%s\n' "$C_KEY" "$i" "$C_OFF" "$k" "$C_OK" "${v:-<unset>}" "$C_OFF"
+            ((i++))
+        done
+
+        echo ""
+        echo "  ${C_KEY}c${C_OFF}) custom key   ${C_KEY}r${C_OFF}) raw view   ${C_KEY}q${C_OFF}) back"
+        read -r -p "Select property number or action : " choice || return 0
+        choice="${choice,,}"
+
+        case "$choice" in
+            ""|"q"|"back")
+                return 0
+                ;;
+            "r"|"raw")
+                clear
+                display_sub_title "Raw Properties"
+                grep -vE '^\s*(#|$)' "$props_file" | sed -n '1,40p'
+                read -r -p "Press Enter to return..." _ || return 0
+                continue
+                ;;
+            "c"|"custom")
+                read -r -p "Property key : " key || return 0
+                ;;
+            *)
+                if [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#common_keys[@]} )); then
+                    key="${common_keys[$((choice - 1))]}"
+                else
+                    echo "${C_ERR}Invalid selection.${C_OFF}"
+                    sleep 1
+                    continue
+                fi
+                ;;
+        esac
+
+        [[ "$key" =~ ^[A-Za-z0-9._-]+$ ]] || {
+            echo "${C_ERR}Invalid key.${C_OFF}"
+            sleep 1
+            continue
+        }
+
+        current_val=$(awk -F= -v target="$key" '$1 == target { sub(/^[^=]*=/, ""); print; exit }' "$props_file")
+        printf '  Current %s%s%s = %s\n' "$C_KEY" "$key" "$C_OFF" "${current_val:-<unset>}"
+        read -r -p "New value (blank to cancel) : " val || return 0
+        [ -z "$val" ] && continue
+
+        cp -f "$props_file" "${props_file}.bak" 2>/dev/null || true
+        tmp_file=$(mktemp) || return 1
+        awk -v k="$key" -v v="$val" '
+            BEGIN { updated = 0 }
+            $0 ~ ("^" k "=") { print k "=" v; updated = 1; next }
+            { print }
+            END { if (!updated) print k "=" v }
+        ' "$props_file" > "$tmp_file" && mv "$tmp_file" "$props_file"
+        echo "${C_OK}Updated $key -> $val (backup: server.properties.bak).${C_OFF}"
+        read -r -p "Press Enter to continue..." _ || return 0
+    done
 }
 
 open_server_menu() {
@@ -377,13 +445,7 @@ open_server_menu() {
                     echo "${C_ERR}No logs/latest.log found yet.${C_OFF}"
                 fi
                 ;;
-            "6"|"prop"|"props"|"edit prop")
-                clear
-                display_sub_title "Edit Properties"
-                if [ -f "$srv_dir/server.properties" ]; then
-                    grep -E '^(motd|server-port|online-mode|enable-command-block|max-players|difficulty|gamemode)=' "$srv_dir/server.properties" || true
-                    echo ""
-                fi
+           "6"|"prop"|"props"|"edit prop")
                 _open_srv_edit_prop "$srv_dir/server.properties"
                 ;;
             "7"|"mods")

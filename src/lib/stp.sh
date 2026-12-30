@@ -47,10 +47,9 @@ done
 
 # Generating a file in the data folder to confirm the setup has been run.
 echo "Setting up app data and config files.."
-cd "$setup_path"
-cd "src/data/"
-touch "config.json"
-jq -n '{version: "0.0.1", setup: true}' > config.json
+resolved_target=$(cd "$setup_path" && realpath -m "$tar_path" 2>/dev/null || printf '%s/%s' "$setup_path" "${tar_path%/}")
+mkdir -p "$setup_path/src/data"
+jq -n --arg root "$resolved_target" '{version: "0.0.1", setup: true, servers_root: $root}' > "$set
 
 # Updating dependencies
 echo "Updating libraries..."

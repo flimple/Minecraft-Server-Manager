@@ -63,10 +63,11 @@ go_back_nav_level() {
 }
 
 launch_navigation() {
-    clear
     navigation_level=0
 
     local input="" command="" NAV_FLOW=""
+    local cached_lvl=-1 cached_desc=-1 cached_title=""
+    local -a cached_keys=() cached_labels=()
 
     while true; do
         NAV_FLOW=""
@@ -74,28 +75,44 @@ launch_navigation() {
         if declare -F nav_pick_list >/dev/null 2>&1 && [ -f "$NAV_CONFIG_FILE" ] && command -v jq >/dev/null 2>&1; then
             local -a lvl_keys=() lvl_labels=()
             local key display desc title_text
+            local -i cur_desc="${descriptions:-1}"
 
-            while IFS=$'\t' read -r key display desc; do
-                (( descriptions )) || desc=""
-                # Strip leading config numbering (e.g. "0. back") so nav_pick_list owns 1..N.
-                display=$(printf '%s' "$display" | sed -E 's/^[0-9]+[.)][[:space:]]*//')
-                [ -z "$display" ] && display="$key"
-                lvl_keys+=("$key")
-                if [ -n "$desc" ]; then
-                    lvl_labels+=("$display — $desc")
-                else
-                    lvl_labels+=("$display")
-                fi
-            done < <(jq -r --arg lvl "$navigation_level" '
-                .[$lvl].buttons // {}
-                | to_entries[]
-                | [.key, (.value.display // .key), (.value.description // "")]
-                | @tsv
-            ' "$NAV_CONFIG_FILE" 2>/dev/null)
+            if (( navigation_level != cached_lvl || cur_desc != cached_desc )); then
+                cached_keys=()
+                cached_labels=()
+                cached_title=$(jq -r --arg lvl "$navigation_level" '.[$lvl].name // .[$lvl].title // "MCSM"' "$NAV_CONFIG_FILE" 2>/dev/null)
+
+                while IFS=$'\t' read -r key display desc; do
+                    (( cur_desc )) || desc=""
+                    # Strip leading config numbering (e.g. "0. back") so nav_pick_list owns 1..N.
+                    display="${display#"${display%%[![:space:]]*}"}"
+                    if [[ "$display" =~ ^[0-9]+[.)][[:space:]]*(.*)$ ]]; then
+                        display="${BASH_REMATCH[1]}"
+                    fi
+                    [ -z "$display" ] && display="$key"
+                    cached_keys+=("$key")
+                    if [ -n "$desc" ]; then
+                        cached_labels+=("$display — $desc")
+                    else
+                        cached_labels+=("$display")
+                    fi
+                done < <(jq -r --arg lvl "$navigation_level" '
+                    .[$lvl].buttons // {}
+                    | to_entries[]
+                    | [.key, (.value.display // .key), (.value.description // "")]
+                    | @tsv
+                ' "$NAV_CONFIG_FILE" 2>/dev/null)
+
+                cached_lvl=$navigation_level
+                cached_desc=$cur_desc
+            fi
+
+            lvl_keys=("${cached_keys[@]}")
+            lvl_labels=("${cached_labels[@]}")
+            title_text="$cached_title"
 
             if (( ${#lvl_keys[@]} > 0 )); then
-                title_text=$(jq -r --arg lvl "$navigation_level" '.[$lvl].title // "MCSM"' "$NAV_CONFIG_FILE" 2>/dev/null)
-                if nav_pick_list "$(display_title "$title_text")" 10 -- "${lvl_labels[@]}"; then
+                if nav_pick_list "=== ${title_text^^} ===" 10 -- "${lvl_labels[@]}"; then
                     input="${lvl_keys[$NAV_PICK_INDEX]}"
                 elif (( navigation_level != 0 )); then
                     go_back_nav_level
