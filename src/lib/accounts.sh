@@ -10,7 +10,7 @@ declare -rA ACCOUNT_PERM_TEXT=(
     [console]="send any command as the server, and read the log"
     [logs]="read the log, including the IPs of players"
     [players]="whitelist, kick and ban"
-    [mods]="install and toggle mods. A mod can run any code on this machine"
+    [mods]="install and toggle mods or plugins. They can run any code on this machine"
     [properties]="change the common server.properties"
     [backup]="create backups"
 )

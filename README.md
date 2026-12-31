@@ -10,11 +10,11 @@ I plan to include multi server management, multi server hosting, server version 
 
 ### Current State
 
-- Create Fabric, Forge and vanilla servers. The server files are downloaded for you.
+- Create vanilla, Fabric, Quilt, Forge, NeoForge, Paper and Spigot servers. The server files are downloaded for you, and Spigot is built on your machine.
 - Start, stop, restart and watch several servers, each in its own `tmux` session.
 - Edit `server.properties` and the memory of a server.
 - Back up and restore servers, even while they run.
-- Search, install, enable and disable mods from Modrinth, for Fabric and Forge servers.
+- Search, install, enable and disable mods and plugins from Modrinth.
 - Give a server a public address with [playit.gg](https://playit.gg).
 - Set the text and icon in the server list, and a server resource pack.
 - Install Modrinth modpacks, and make a pack with the mods your players need.
@@ -73,9 +73,17 @@ Pick Mods in the main menu or in a server. `/` searches, Enter installs, and Tab
 
 Required dependencies are installed too. If an older version of a mod is replaced, its file is kept in the `mods` folder as `.jar.disabled`.
 
+Paper and Spigot servers have a Plugins page instead, which works the same way. Quilt servers can also use Fabric mods.
+
+### Paper and Spigot
+
+Pick Paper unless you need Spigot itself, because it runs the same plugins and is a normal download. Newest Minecraft versions can have only test builds of Paper, and the app says so.
+
+Spigot may not be offered as a download. It is built with the official BuildTools when you create the server, which can take 10 minutes or more. It needs `git` and a JDK that fits the Minecraft version: `sudo apt install git default-jdk-headless`.
+
 ### Modpacks
 
-Modrinth packs (`.mrpack`) for Fabric and Forge are supported.
+Modrinth packs (`.mrpack`) for Fabric, Quilt, Forge and NeoForge are supported.
 
 - **New server:** pick Create, then modpack. The Minecraft and loader versions come from the pack.
 - **Existing server:** stop it, open it and pick Modpack, then Install. Only packs for the same Minecraft version are offered. The server is backed up first. Installing another version of the pack replaces its mods. The world, `server.properties`, whitelist and operators are kept, but config files can be replaced.

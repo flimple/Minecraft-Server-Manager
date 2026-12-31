@@ -10,6 +10,7 @@ dash_allows() {
                     return ;;
         Logs)       accounts_can "$DASH_USER" "$2" logs || accounts_can "$DASH_USER" "$2" console; return ;;
         Command)    perm=console ;;
+        Plugins)    perm=mods ;;
         Start|Stop|Players|Mods|Properties|Backup) perm="${1,,}" ;;
         *)          return 1 ;;
     esac

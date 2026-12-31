@@ -22,6 +22,8 @@ repeat "[12:00:00] [Server thread/INFO] [minecraft/Server]: /127.44.5.6:501 $bad
 expect "127.44.5.6 timeout 1h" "a playit player"
 repeat "$pre: /[2001:db8::7]:501 $bad"
 expect "2001:db8::7 timeout 1h" "IPv6"
+repeat "[12:00:00 INFO]: Bob (/8.8.8.8:501) lost connection: Failed to verify username!"
+expect "8.8.8.8 timeout 1h" "the log format of Paper"
 for ip in 127.0.0.1 10.1.1.1 192.168.1.5 172.20.0.1 100.101.1.1 "[fd7a:115c::1]" "[::1]"; do repeat "$pre: /$ip:501 $bad"; done
 expect "" "private addresses"
 repeat "$pre: Bob (/8.8.8.8:501) lost connection: Disconnected"

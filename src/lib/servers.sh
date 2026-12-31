@@ -154,7 +154,7 @@ servers_select() {
     servers_load_sessions
 
     for i in "${!SRV_DIRS[@]}"; do
-        [ "$mode" = mods ] && [[ ! "${SRV_TYPES[i]}" =~ ^(fabric|forge)$ ]] && continue
+        [ "$mode" = mods ] && ! mods_supported "${SRV_TYPES[i]}" && continue
         labels+=("${SRV_NAMES[i]} — $(servers_describe "$i")")
         picks+=("$i")
     done

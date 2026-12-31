@@ -44,7 +44,7 @@ _open_srv_set_meta() {
 
 _open_srv_find_jar() {
     local dir="$1" name
-    for name in fabric-server-launch.jar server.jar run.jar; do
+    for name in quilt-server-launch.jar fabric-server-launch.jar server.jar run.jar; do
         if [ -f "$dir/$name" ]; then
             printf '%s' "$name"
             return 0
@@ -146,7 +146,7 @@ _open_srv_start() {
     if [ ! -f "$dir/run.sh" ]; then
         jar=$(_open_srv_find_jar "$dir")
         if [ -z "$jar" ]; then
-            ui_spin "Downloading the $type $version server" install_server_files "$dir" "$type" "$version" || return 1
+            install_server_spin "$dir" "$type" "$version" || return 1
             jar=$(_open_srv_find_jar "$dir")
         fi
         if [ -z "$jar" ] && [ ! -f "$dir/run.sh" ]; then
@@ -516,7 +516,8 @@ _open_srv_manage() {
         esac
         [ "$shown_state" != crashed ] && actions+=("Logs — follow the server log")
         [ "$shown_state" = crashed ] && [ -n "$DASH_USER" ] && ! dash_allows Start "$dir" && actions+=("Restart")
-        if [[ "$type" =~ ^(fabric|forge)$ ]]; then
+        [ "$(mods_folder "$type")" = plugins ] && actions+=("Plugins — search, install and toggle plugins")
+        if modpack_supported "$type"; then
             [ -n "$DASH_USER" ] || away=$(modpack_turned_away "$dir" | grep -c .)
             actions+=("Mods — search, install and toggle mods"
                 "Modpack — $( (( away )) && echo "! players with missing mods were turned away $away times" || echo "install a pack, or make one for your players")")
@@ -548,7 +549,7 @@ _open_srv_manage() {
             Console)    _open_srv_attach "$dir" || ui_pause ;;
             Command)    _open_srv_console_cmd "$dir"; ui_pause ;;
             Logs)       _open_srv_logs "$dir" "$name" ;;
-            Mods)       install_mods "$dir" "$type" "$version" "$name" "$port" ;;
+            Mods|Plugins) install_mods "$dir" "$type" "$version" "$name" "$port" ;;
             Modpack)    modpack_menu "$dir" "$name" "$type" "$version" ;;
             Settings)   _open_srv_settings "$dir" "$name" "$port" ;;
             Players)    _open_srv_players "$dir" "$name" ;;

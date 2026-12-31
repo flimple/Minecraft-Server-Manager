@@ -5,6 +5,8 @@ declare -r PACK_HOSTS='^https://(cdn\.modrinth\.com|github\.com|raw\.githubuserc
 declare -r PACK_PATH='^[^/\\":]+(/[^/\\":]+)*$'
 PACK_TMP="" PACK_TYPE="" PACK_MC="" PACK_LOADER="" PACK_NAME="" PACK_VERSION=""
 
+modpack_supported() { [[ "$1" =~ ^(fabric|forge|neoforge|quilt)$ ]]; }
+
 modpack_forget() {
     [ -z "$PACK_TMP" ] || rm -rf -- "$PACK_TMP"
     PACK_TMP="" PACK_TYPE="" PACK_MC="" PACK_LOADER="" PACK_NAME="" PACK_VERSION=""
@@ -39,12 +41,11 @@ modpack_open() {
     ui_spin "Opening the pack" _modpack_extract "$file" "$PACK_TMP/pack" || return 1
     IFS='|' read -r PACK_TYPE PACK_MC PACK_LOADER PACK_NAME PACK_VERSION < <(jq -r '
         select(.formatVersion == 1 and .game == "minecraft") | .dependencies as $needs
-        | [(if $needs["fabric-loader"] then "fabric" elif $needs.forge then "forge"
-            else ($needs | del(.minecraft) | keys | join(" ")) end),
-           $needs.minecraft, ($needs["fabric-loader"] // $needs.forge), .name, .versionId]
+        | ($needs | del(.minecraft) | keys[0] // "") as $loader
+        | [($loader | sub("-loader$"; "")), $needs.minecraft, $needs[$loader], .name, .versionId]
         | map(. // "" | tostring | gsub("[|[:cntrl:]]"; " ")) | join("|")' "$PACK_TMP/pack/modrinth.index.json" 2>/dev/null)
-    if [[ ! "$PACK_TYPE" =~ ^(fabric|forge)$ ]]; then
-        ui_err "This pack is for '${PACK_TYPE:-an unknown loader}'. Only Fabric and Forge packs are supported."
+    if ! modpack_supported "$PACK_TYPE"; then
+        ui_err "This pack is for '${PACK_TYPE:-an unknown loader}'. Only Fabric, Forge, NeoForge and Quilt packs are supported."
         return 1
     elif [[ ! "$PACK_MC" =~ ^[A-Za-z0-9._-]+$ || ! "$PACK_LOADER" =~ ^[A-Za-z0-9._+-]+$ ]]; then
         ui_err "The pack does not say which Minecraft and loader version it needs."
@@ -53,7 +54,7 @@ modpack_open() {
 }
 
 _modpack_search() {
-    local loaders='"categories:fabric","categories:forge"'
+    local loaders='"categories:fabric","categories:forge","categories:neoforge","categories:quilt"'
     [ -z "$2" ] || loaders="\"categories:$2\""
     modrinth_request search -G --data-urlencode "query=$1" --data-urlencode "limit=40" \
         --data-urlencode "facets=[[\"project_type:modpack\"],[$loaders]${3:+,[\"versions:$3\"]},[\"server_side:required\",\"server_side:optional\"]]"
@@ -88,11 +89,11 @@ _modpack_choose() {
     while IFS=$'\t' read -r url sha text; do
         urls+=("$url") shas+=("$sha") labels+=("$text")
     done < <(jq -r --arg type "$type" --arg version "$version" '.[]
-        | select(any(.loaders[]; . == "fabric" or . == "forge") and ($type == "" or (.loaders | index($type)))
+        | select(any(.loaders[]; IN("fabric", "forge", "neoforge", "quilt")) and ($type == "" or (.loaders | index($type)))
             and ($version == "" or (.game_versions | index($version))))
         | ((.files | map(select(.primary)) + .)[0]) as $file | select($file.filename | endswith(".mrpack"))
         | [$file.url, $file.hashes.sha512, ("\(.version_number) — \(.loaders | join(", ")) \(.game_versions | join(", ")), \(.version_type)" | gsub("[[:cntrl:]\\\\]"; " "))] | @tsv' <<< "$UI_OUT")
-    (( ${#urls[@]} )) || { ui_err "This pack has no ${type:-Fabric or Forge} version${version:+ for Minecraft $version}."; return 1; }
+    (( ${#urls[@]} )) || { ui_err "This pack has no ${type:-supported} version${version:+ for Minecraft $version}."; return 1; }
     nav_pick_list "$(display_sub_title "Modpacks")
   Which version?" 12 -- "${labels[@]}" || return 2
     url="${urls[NAV_PICK_INDEX]}"
@@ -150,7 +151,7 @@ _modpack_prepare() {
         [ ! -d "$PACK_TMP/pack/$part" ] || cp -r "$PACK_TMP/pack/$part/." "$stage/files/" || return 1
     done
     (cd "$stage/files" && rm -rf -- .msm* server.meta.json server.properties eula.txt run.sh run.bat user_jvm_args.txt \
-        server.jar fabric-server-launch.jar libraries versions ops.json whitelist.json banned-ips.json banned-players.json) || return 1
+        server.jar fabric-server-launch.jar quilt-server-launch.jar libraries versions ops.json whitelist.json banned-ips.json banned-players.json) || return 1
     world=$(_servers_read_prop "$dir/server.properties" level-name)
     for path in "${world:-world}" server-icon.png; do
         _modpack_path_ok "$path" && [ -e "$dir/$path" ] && rm -rf -- "${stage:?}/files/$path"
@@ -236,10 +237,11 @@ _modpack_scan() {
 
 _modpack_loader() {
     local dir="$1" type="$2" version="$3" loader
+    local -A folders=([forge]=net/minecraftforge/forge [neoforge]=net/neoforged/neoforge [quilt]=org/quiltmc/quilt-loader)
+    [ "$version" = 1.20.1 ] && folders[neoforge]=net/neoforged/forge
     loader=$(_open_srv_meta "$dir" loader)
-    if [ "$type" = forge ] && [[ -z "$loader" || "$loader" = latest ]]; then
-        loader=$(find "$dir/libraries/net/minecraftforge/forge" -mindepth 1 -maxdepth 1 -type d -name "$version-*" -printf '%f\n' 2>/dev/null |
-            sort -V | tail -n 1)
+    if [ -n "${folders[$type]:-}" ] && [[ -z "$loader" || "$loader" = latest ]]; then
+        loader=$(find "$dir/libraries/${folders[$type]}" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort -V | tail -n 1)
         loader="${loader#"$version"-}"
     fi
     [[ -z "$loader" || "$loader" = latest ]] && loader=$(install_latest_loader "$type" "$version")
@@ -262,7 +264,7 @@ modpack_export() (
         cp -- "$dir/mods/$jar" "$tmp/pack/overrides/mods/" || return 1
     done < <(jq -r '.[] | select(.side == "missing") | .jar' "$tmp/scan")
     jq --arg name "$name" --arg id "$(date +%Y.%m.%d-%H%M)" --arg mc "$version" --arg loader "$loader" \
-        --arg key "$([ "$type" = fabric ] && echo fabric-loader || echo "$type")" '{formatVersion: 1, game: "minecraft", versionId: $id, name: $name,
+        --arg key "$([[ "$type" =~ ^(fabric|quilt)$ ]] && echo "$type-loader" || echo "$type")" '{formatVersion: 1, game: "minecraft", versionId: $id, name: $name,
             files: [.[] | select(.side != "missing" and .side != "unsupported")
                 | {path: ("mods/" + .jar), hashes, env: {client: "required", server: "required"}, downloads: [.url], fileSize: .size}],
             dependencies: {minecraft: $mc, ($key): $loader}}' "$tmp/scan" > "$tmp/pack/modrinth.index.json" || return 1
@@ -277,7 +279,7 @@ modpack_export() (
 
 modpack_turned_away() {
     _errors_last_run "$1/logs/msm.log" |
-        grep -iE '^\[[^]]*\] \[[^]]*\][^:]*: [^<].* lost connection: .*(\bmods?\b|fabric|forge|registry)' |
+        grep -iE '^\[[^]]*\] \[[^]]*\][^:]*: [^<].* lost connection: .*(\bmods?\b|fabric|forge|quilt|registry)' |
         sed -E 's/^\[([^]]*)\] [^:]*: /\1 /; s# \(/[^)]*\)##; s/ lost connection: /: /'
 }
 

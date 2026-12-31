@@ -56,8 +56,12 @@ for path in ../../evil.jar /tmp/evil.jar mods/../../evil.jar 'mods\\evil.jar'; d
 done
 pack host "$(file mods/x.jar x | sed 's/cdn.modrinth.com/evil.example/')"
 use host && modpack_install "$srv" <<< n > /dev/null 2>&1 && fail "accepted another host"
-pack quilt "" quilt-loader
-use quilt && fail "a quilt pack was accepted"
+pack other "" other-loader
+use other && fail "a pack for an unknown loader was accepted"
+for pair in quilt-loader:quilt neoforge:neoforge forge:forge; do
+    pack "${pair#*:}" "" "${pair%:*}"
+    use "${pair#*:}" && [ "$PACK_TYPE $PACK_LOADER" = "${pair#*:} 0.16.5" ] || fail "a ${pair#*:} pack"
+done
 echo nonsense > "$work/no.mrpack"
 use no && fail "a broken file was accepted"
 

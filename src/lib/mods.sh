@@ -12,18 +12,35 @@ modrinth_download() {
     curl -fsSL --proto '=https' --retry 2 --connect-timeout 10 -A "$MODRINTH_AGENT" -o "$2" "$1"
 }
 
+mods_supported() { [[ "$1" =~ ^(fabric|forge|neoforge|quilt|paper|spigot)$ ]]; }
+
+mods_folder() {
+    if [[ "$1" =~ ^(paper|spigot)$ ]]; then printf plugins; else printf mods; fi
+}
+
+mods_loaders() {
+    case "$1" in
+        quilt)    echo '["quilt","fabric"]' ;;
+        paper)    echo '["paper","spigot","bukkit"]' ;;
+        spigot)   echo '["spigot","bukkit"]' ;;
+        neoforge) if [ "$2" = 1.20.1 ]; then echo '["neoforge","forge"]'; else echo '["neoforge"]'; fi ;;
+        *)        echo "[\"$1\"]" ;;
+    esac
+}
+
 modrinth_search() {
-    local loader="$1" mc_version="$2" query="$3" limit="${4:-20}"
+    local loader="$1" mc_version="$2" query="$3" limit="${4:-20}" kind='["project_type:mod"],["server_side:required","server_side:optional"]'
+    [ "$(mods_folder "$loader")" = plugins ] && kind='["project_type:plugin"]'
     modrinth_request search -G \
         --data-urlencode "query=$query" \
-        --data-urlencode "facets=[[\"project_type:mod\"],[\"categories:$loader\"],[\"versions:$mc_version\"],[\"server_side:required\",\"server_side:optional\"]]" \
+        --data-urlencode "facets=[$kind,$(mods_loaders "$loader" "$mc_version" | jq -c 'map("categories:" + .)'),[\"versions:$mc_version\"]]" \
         --data-urlencode "limit=$limit"
 }
 
 modrinth_best_version() {
     local loader="$1" mc_version="$2" project="$3"
     modrinth_request "project/$project/version" -G \
-        --data-urlencode "loaders=[\"$loader\"]" \
+        --data-urlencode "loaders=$(mods_loaders "$loader" "$mc_version")" \
         --data-urlencode "game_versions=[\"$mc_version\"]" |
         jq -ce '(map(select(.version_type == "release")) + .)[0] // empty'
 }
@@ -45,8 +62,8 @@ modrinth_resolve() {
 
         version=""
         if [ "$pinned" != "-" ]; then
-            version=$(modrinth_request "version/$pinned" | jq -ce --arg l "$loader" --arg v "$mc_version" \
-                'select((.loaders | index($l)) and (.game_versions | index($v)))' 2>/dev/null)
+            version=$(modrinth_request "version/$pinned" | jq -ce --argjson l "$(mods_loaders "$loader" "$mc_version")" --arg v "$mc_version" \
+                'select(any(.loaders[]; IN($l[])) and (.game_versions | index($v)))' 2>/dev/null)
         fi
         if [ -z "$version" ] && [ "$project" != "-" ]; then
             version=$(modrinth_best_version "$loader" "$mc_version" "$project")
@@ -82,7 +99,7 @@ modrinth_install() (
     server_dir="$1" loader="$2" mc_version="$3" project="$4"
     srv_name="${5:-${server_dir##*/}}"
     srv_port="${6:-}"
-    mods_dir="$server_dir/mods"
+    mods_dir="$server_dir/$(mods_folder "$loader")"
 
     ui_clear
     display_sub_title "Review Mod"
@@ -104,8 +121,8 @@ modrinth_install() (
         printf '%s\n' "${jar_hash[@]}" | jq -Rn '{algorithm: "sha512", hashes: [inputs]}' > "$tmp_dir/hashes.json"
         known=$(modrinth_request version_files -H 'Content-Type: application/json' --data-binary "@$tmp_dir/hashes.json" 2>/dev/null) || known="{}"
         for jar in "${!jar_hash[@]}"; do
-            IFS=$'\t' read -r id date ok < <(jq -r --arg h "${jar_hash[$jar]}" --arg l "$loader" --arg v "$mc_version" '.[$h] // empty
-                | [.project_id, .date_published, ((.loaders | index($l)) != null and (.game_versions | index($v)) != null)] | @tsv' <<< "$known") || continue
+            IFS=$'\t' read -r id date ok < <(jq -r --arg h "${jar_hash[$jar]}" --argjson l "$(mods_loaders "$loader" "$mc_version")" --arg v "$mc_version" '.[$h] // empty
+                | [.project_id, .date_published, (any(.loaders[]; IN($l[])) and (.game_versions | index($v)) != null)] | @tsv' <<< "$known") || continue
             installed_jar["$id"]="$jar"
             installed_date["$id"]="$date"
             installed_ok["$id"]="$ok"
@@ -228,13 +245,13 @@ _mods_load_results() {
     mapfile -t ids    < <(jq -r '.hits[].project_id' <<< "$results")
     mapfile -t titles < <(jq -r '.hits[].title | gsub("[[:cntrl:]]"; " ")' <<< "$results")
     mapfile -t descs  < <(jq -r '.hits[].description | gsub("[[:cntrl:]]"; " ")' <<< "$results")
-    (( ${#ids[@]} )) || note="No $loader $mc_version server mods matched '$query'."
+    (( ${#ids[@]} )) || note="No $loader $mc_version server $(mods_folder "$loader") matched '$query'."
 }
 
 _mods_load_installed() {
     local file
     installed=()
-    for file in "$server_dir"/mods/*.jar*; do
+    for file in "$server_dir/$(mods_folder "$loader")"/*.jar*; do
         [[ "$file" =~ \.jar(\.disabled)?$ ]] && [ -f "$file" ] && installed+=("$file")
     done
 }
@@ -250,11 +267,11 @@ _mods_render_browser() {
     local -i i end
     local label desc
 
-    display_sub_title "Mods"
+    display_sub_title "$title"
     _mods_render_server_box "$srv_name" "$loader" "$mc_version" "$server_dir" "$srv_port"
     if [ "$tab" = discovery ]; then
         printf '  %s Discover %s  Installed (%d)    %s%s%s\n\n' "$C_SEL" "$C_OFF" "${#installed[@]}" "$C_DIM" \
-            "$([ -n "$query" ] && printf 'results for "%s"' "$query" || printf 'most relevant mods')" "$C_OFF"
+            "$([ -n "$query" ] && printf 'results for "%s"' "$query" || printf 'most relevant %s' "${title,,}")" "$C_OFF"
     else
         printf '  Discover  %s Installed (%d) %s\n\n' "$C_SEL" "${#installed[@]}" "$C_OFF"
     fi
@@ -274,7 +291,7 @@ _mods_render_browser() {
     if [ -n "$note" ]; then
         printf '\n  %s\n' "$note"
     elif (( count == 0 )); then
-        printf '  No mods are installed yet.\n'
+        printf '  No %s are installed yet.\n' "$(mods_folder "$loader")"
     fi
 
     printf '\n  %sPage %d/%d%s\n' "$C_DIM" $(( page + 1 )) "$pages" "$C_OFF"
@@ -287,13 +304,15 @@ _mods_render_browser() {
 
 mods_browser_menu() {
     local server_dir="$1" loader="$2" mc_version="$3" srv_name="$4" srv_port="$5"
+    local title=Mods
+    [ "$(mods_folder "$loader")" = plugins ] && title=Plugins
     local tab=discovery query="" note="" key first=1
     local -a ids titles descs installed
     local -i idx=0 page=0 pages=1 per_page=8 count=0
 
     ui_size
     ui_clear
-    display_sub_title "Mods"
+    display_sub_title "$title"
     _mods_load_results
     while true; do
         _mods_load_installed
@@ -316,7 +335,7 @@ mods_browser_menu() {
                 ;;
             /)
                 echo ""
-                ui_ask "Search (blank for the most relevant mods)"
+                ui_ask "Search (blank for the most relevant ${title,,})"
                 query="$REPLY" tab=discovery idx=0
                 _mods_load_results
                 ;;
@@ -361,10 +380,10 @@ install_mods() {
                     return 0
                 fi
                 server_dir=$(realpath -- "$server_dir")
-                ui_ask "Mod loader (fabric or forge)" fabric
+                ui_ask "Server type (fabric, forge, neoforge, quilt, paper or spigot)" fabric
                 loader="${REPLY,,}"
-                if [[ ! "$loader" =~ ^(fabric|forge)$ ]]; then
-                    ui_err "The loader must be fabric or forge."
+                if ! mods_supported "$loader"; then
+                    ui_err "That is not one of these types."
                     ui_pause
                     return 0
                 fi

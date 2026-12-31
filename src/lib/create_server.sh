@@ -16,7 +16,7 @@ _create_header() {
     [ -z "$PACK_NAME" ] || box_row "modpack" "$PACK_NAME $PACK_VERSION"
     box_row "type" "${type:--}"
     box_row "version" "${version:--}"
-    [[ "$type" =~ ^(fabric|forge)$ ]] && box_row "loader" "${loader:--}"
+    modpack_supported "$type" && box_row "loader" "${loader:--}"
     box_row "name" "${name:--}"
     box_row "port" "${port:--}"
     box_row "memory" "${ram:--}${ram:+ MB}"
@@ -37,7 +37,7 @@ create_server_files() {
     local dir="$1" name="$2" type="$3" version="$4" loader="$5" port="$6" ram="$7" eula="$8"
 
     mkdir -p "$dir/logs" || return 1
-    [[ "$type" =~ ^(fabric|forge)$ ]] && mkdir -p "$dir/mods"
+    mods_supported "$type" && mkdir -p "$dir/$(mods_folder "$type")"
     printf 'eula=%s\n' "$eula" > "$dir/eula.txt"
     printf 'motd=%s\nserver-port=%s\nonline-mode=true\nenable-command-block=false\nmax-players=20\n' \
         "$name" "$port" > "$dir/server.properties"
@@ -106,7 +106,7 @@ _create_server_steps() {
                 ;;
             3)
                 loader=""
-                if [ "$type" != vanilla ]; then
+                if modpack_supported "$type"; then
                     if nav_pick_list "$(_create_header "Which $type loader version?")" -- "latest — the newest stable one for $version" "Other — type a version"; then
                         direction=1
                         loader=latest
@@ -163,7 +163,7 @@ _create_server_steps() {
                 ;;
         esac
         step=$(( step + direction ))
-        [ "$type" = vanilla ] && (( step == 3 )) && step=$(( step + direction ))
+        modpack_supported "$type" || (( step != 3 )) || step=$(( step + direction ))
         [ -n "$PACK_NAME" ] && (( step == 3 )) && step=1
     done
 
@@ -173,8 +173,8 @@ _create_server_steps() {
         return 1
     fi
     ui_ok "Created '$name'."
-    if ! ui_spin "Downloading the $type $version server" install_server_files "$dir" "$type" "$version"; then
-        ui_info "The download is tried again when you start the server."
+    if ! install_server_spin "$dir" "$type" "$version"; then
+        ui_info "This is tried again when you start the server."
     fi
     if [ -n "$PACK_NAME" ] && ! modpack_install "$dir"; then
         ui_info "The server has no mods yet. Try again in its Modpack page."

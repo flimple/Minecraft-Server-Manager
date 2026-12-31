@@ -1,5 +1,9 @@
 {
     "fabric": { "latest_version": "26.4.1" },
     "forge": { "latest_version": "26.4.1" },
+    "neoforge": { "latest_version": "26.4.1" },
+    "paper": { "latest_version": "26.4.1" },
+    "quilt": { "latest_version": "26.4.1" },
+    "spigot": { "latest_version": "26.4.1" },
     "vanilla": { "latest_version": "26.4.1" }
 }
