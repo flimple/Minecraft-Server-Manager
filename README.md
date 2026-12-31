@@ -76,12 +76,17 @@ Required dependencies are installed too. If an older version of a mod is replace
 playit is off by default, because its relay adds some ping. Players who join over Tailscale or your own network are not affected, even while playit is on.
 
 1. Open a server, pick Settings, then Playit.
-2. The first time, open the link that is shown and approve it with your playit account.
+2. Pick Turn on. The first time, open the link that is shown and approve it with your playit account.
 3. Start or restart the server. Its address is shown in the `playit` row of the server.
 
-The address belongs to the port of the server: changing the port gives a new address, and servers with the same port share one. Turning playit off takes effect at the next restart and closes the tunnel. The tunnel itself stays in your playit account until you delete it there.
+By default a server uses the tunnel that leads to its port, or gets a new one. In Playit you can also:
 
-The key of your playit account is kept in `src/data/playit`. Do not share that folder.
+- **Tunnel:** choose another tunnel for the server, or create, rename and delete tunnels. A chosen tunnel keeps its address when the port of the server changes. A running server that already has a playit address switches right away, without a restart.
+- **Agent:** link more agents or playit accounts, and switch between them. All servers use the same agent. Removing an agent only forgets its key on this machine. Delete the agent itself at https://playit.gg/account/agents
+
+Turning playit off takes effect at the next restart and closes the tunnel, without deleting it.
+
+The keys of your agents are kept in `src/data/playit`. Do not share that folder.
 
 ### Accounts and the SSH dashboard
 
@@ -91,7 +96,7 @@ Accounts are for the people who help you run your servers. They are kept in `src
 2. Open a server, pick Settings, then Access, to give a new or existing account permissions for that server.
 3. They connect with `ssh mcsm@<tailscale ip>` and sign in with their username and password.
 
-They only see their servers and the actions you allowed. The connection closes when they leave. An account is locked for 5 minutes after 5 wrong passwords. What they do is logged in `src/data/dashboard.log`.
+They only see their servers and the actions you allowed. The connection closes when they leave. An account is locked for 5 minutes after 5 wrong passwords. What they do is logged in `src/data/dashboard.log`. Failed sign-ins are listed under Accounts, Wrong attempts, where you can add an unknown name as an account.
 
 The `admin` account can open the whole manager and a normal terminal as your user. Its first password is `admin`, which has to be changed before it can do anything. Your own SSH logins do not change.
 

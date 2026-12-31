@@ -45,16 +45,29 @@ accounts_ensure_admin() {
 accounts_verify() {
     local user="$1" password="$2" hash="" salt
     if [[ "$user" =~ ^[a-z0-9_-]{1,32}$ ]]; then
-        hash=$(_accounts_get --arg user "$user" '.users[$user] | select(.locked_until <= now) | .hash')
+        hash=$(_accounts_get --arg user "$user" '.users[$user] | select(.hash != null and .locked_until <= now) | .hash')
     fi
     salt=$(cut -d'$' -f3 <<< "$hash")
     if [ "$(_accounts_hash "$password" "${salt:-unknownuser}")" = "$hash" ] && [ -n "$hash" ]; then
         _accounts_update --arg user "$user" '.users[$user].failed = 0'
         return
     fi
-    [ -n "$hash" ] && _accounts_update --arg user "$user" '.users[$user] |= (.failed += 1
-        | if .failed >= 5 then .failed = 0 | .locked_until = now + 300 else . end)'
+    [[ "$user" =~ ^[a-z0-9_-]{1,32}$ ]] && _accounts_update --arg user "$user" --argjson counts "$([ -n "$hash" ] && echo true || echo false)" '
+        .attempts[$user] = {count: ((.attempts[$user].count // 0) + 1), last: now}
+        | .attempts |= (to_entries | sort_by(-.value.last) | .[:50] | from_entries)
+        | if $counts and (.users | has($user)) then .users[$user] |= (.failed += 1
+            | if .failed >= 5 then .failed = 0 | .locked_until = now + 300 else . end) else . end'
     return 1
+}
+
+_accounts_forget_attempt() {
+    _accounts_update --arg user "$1" 'del(.attempts[$user])'
+}
+
+_accounts_clean() {
+    _accounts_get -e 'any(.users[]; .hash == null)' >/dev/null || return 0
+    _accounts_update 'reduce (.users | to_entries[] | select(.value.hash == null)) as $entry (.;
+        .attempts[$entry.key] //= {count: ($entry.value.failed // 1), last: now} | del(.users[$entry.key]))'
 }
 
 accounts_can() {
@@ -94,9 +107,11 @@ accounts_ask_password() {
 }
 
 accounts_new() {
-    local user
-    ui_ask "Username, lowercase letters and digits (blank to cancel)"
-    user="$REPLY"
+    local user="${1:-}"
+    if [ -z "$user" ]; then
+        ui_ask "Username, lowercase letters and digits (blank to cancel)"
+        user="$REPLY"
+    fi
     [ -z "$user" ] && return 1
     if [[ ! "$user" =~ ^[a-z0-9_-]{1,32}$ ]]; then
         ui_err "Use up to 32 lowercase letters, digits, dashes or underscores."
@@ -104,6 +119,7 @@ accounts_new() {
         ui_err "'$user' already exists."
     elif accounts_ask_password && accounts_set_password "$user" "$REPLY"; then
         ACCOUNT_NEW="$user"
+        _accounts_forget_attempt "$user"
         ui_ok "Created '$user'."
         return 0
     fi
@@ -132,6 +148,7 @@ _accounts_perms_menu() {
 accounts_server_menu() {
     local dir="$1" name="$2" user perms
     local -a users labels
+    _accounts_clean
     while true; do
         users=() labels=()
         while IFS=$'\t' read -r user perms; do
@@ -174,9 +191,52 @@ _accounts_edit_menu() {
     esac
 }
 
+_accounts_attempts_menu() {
+    local user text known
+    local -a users labels actions
+    while true; do
+        users=() labels=()
+        while IFS=$'\t' read -r user text; do
+            users+=("$user")
+            labels+=("$user — $text")
+        done < <(_accounts_get '.users as $users | .attempts // {} | to_entries | sort_by(-.value.last)[]
+            | [.key, "\(if $users[.key] then "wrong password" else "no such account" end), \(.value.count) times, last \(.value.last | strflocaltime("%Y-%m-%d %H:%M"))"] | @tsv')
+        nav_pick_list "$(display_sub_title "Wrong Attempts")
+  Failed sign-ins to the SSH dashboard$( (( ${#users[@]} )) || echo ". There are none")" 15 -- \
+            "${labels[@]}" "Clear — forget all of them" "Back" || return 0
+        echo ""
+        if (( NAV_PICK_INDEX == ${#users[@]} )); then
+            _accounts_update '.attempts = {}'
+            continue
+        elif (( NAV_PICK_INDEX > ${#users[@]} )); then
+            return 0
+        fi
+        user="${users[NAV_PICK_INDEX]}"
+        actions=("Add — create an account with this name")
+        accounts_exists "$user" && actions=("Password — set a new one and unlock the account")
+        nav_pick_list "$(display_sub_title "Wrong Attempts")
+  $user" -- "${actions[@]}" "Dismiss — forget these attempts" "Back" || continue
+        echo ""
+        case "${NAV_PICK_VALUE%% — *}" in
+            Add)
+                accounts_new "$user" || continue
+                ui_info "Give '$user' access to a server in the Settings of that server."
+                ui_pause
+                ;;
+            Password)
+                accounts_ask_password || continue
+                if accounts_set_password "$user" "$REPLY" && _accounts_forget_attempt "$user"; then ui_ok "Saved."; else ui_err "Could not save."; fi
+                ui_pause
+                ;;
+            Dismiss) _accounts_forget_attempt "$user" ;;
+        esac
+    done
+}
+
 accounts_menu() {
     local user count
     local -a users labels
+    _accounts_clean
     while true; do
         users=() labels=()
         while IFS=$'\t' read -r user count; do
@@ -186,13 +246,15 @@ accounts_menu() {
         done < <(_accounts_get '.users | to_entries[] | [.key, (.value.servers | length)] | @tsv')
         nav_pick_list "$(display_sub_title "Accounts")
   Give an account access to a server in the Settings of that server" -- \
-            "SSH dashboard — $(remote_label)" "New account" "${labels[@]}" "Back" || return 0
+            "SSH dashboard — $(remote_label)" "New account" \
+            "Wrong attempts — $(_accounts_get '.attempts // {} | length') names" "${labels[@]}" "Back" || return 0
         echo ""
         case "$NAV_PICK_INDEX" in
             0) remote_toggle; ui_pause ;;
             1) accounts_new && ui_pause ;;
-            *) (( NAV_PICK_INDEX - 2 < ${#users[@]} )) || return 0
-               _accounts_edit_menu "${users[NAV_PICK_INDEX - 2]}" ;;
+            2) _accounts_attempts_menu ;;
+            *) (( NAV_PICK_INDEX - 3 < ${#users[@]} )) || return 0
+               _accounts_edit_menu "${users[NAV_PICK_INDEX - 3]}" ;;
         esac
     done
 }

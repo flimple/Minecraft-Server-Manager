@@ -468,7 +468,7 @@ _open_srv_settings() {
         start=$NAV_PICK_INDEX
         echo ""
         case "${NAV_PICK_VALUE%% — *}" in
-            Playit)          playit_toggle "$dir" || ui_err "playit was not changed."; ui_pause ;;
+            Playit)          playit_menu "$dir" "$name" "$port" ;;
             "Resource pack") resource_pack_menu "$dir" "$name" ;;
             Properties)      _open_srv_properties "$dir" "$name" ;;
             Memory)

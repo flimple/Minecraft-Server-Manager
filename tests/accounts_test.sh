@@ -9,6 +9,15 @@ grep -q 'pa\$\$' "$ACCOUNTS_DB" && fail "the password is stored readable"
 accounts_verify bob 'pa$$ word' || fail "sign in"
 for user in nobody "" 'bob"' '../bob'; do accounts_verify "$user" "" && fail "signed in as '$user'"; done
 accounts_verify bob "" && fail "an empty password was accepted"
+[ "$(_accounts_get '.users | keys | join(" ")')" = "admin bob" ] || fail "a wrong username became an account: $(_accounts_get '.users | keys | join(" ")')"
+[ "$(_accounts_get '.attempts | keys | join(" ")')" = "bob nobody" ] || fail "attempts: $(_accounts_get -c .attempts)"
+
+_accounts_update '.users.ghost = {failed: 3}'
+_accounts_clean
+accounts_exists ghost && fail "an empty account was kept"
+[ "$(_accounts_get .attempts.ghost.count)" = 3 ] && accounts_exists bob || fail "cleaning up empty accounts"
+accounts_new nobody <<< $'password1\npassword1' > /dev/null || fail "adding an attempt as an account"
+accounts_verify nobody password1 && [ "$(_accounts_get .attempts.nobody)" = null ] || fail "the added account"
 
 one="$root/vanilla/one" two="$root/vanilla/two"
 accounts_can bob "$one" see && fail "access by default"
