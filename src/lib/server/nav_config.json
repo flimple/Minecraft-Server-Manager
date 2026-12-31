@@ -7,6 +7,8 @@
             "mods": { "display": "Mods", "description": "Search, install and toggle mods from Modrinth." },
             "backups": { "display": "Backups", "description": "Create and restore backups." },
             "stop-all": { "display": "Stop all", "description": "Stop every running server." },
+            "accounts": { "display": "Accounts", "description": "Let others control servers over SSH." },
+            "guard": { "display": "Protection", "description": "Block floods and attacks from the internet." },
             "delete": { "display": "Delete", "description": "Delete a server." },
             "options": { "display": "Options", "description": "Change how the app looks." },
             "exit": { "display": "Exit", "description": "Close the app. Servers keep running." }

@@ -208,6 +208,7 @@ delete_server_menu() {
         ui_info "Cancelled, nothing was deleted."
     elif rm -rf -- "$SRV_SEL_DIR"; then
         _servers_remove_from_dat "$SRV_SEL_DIR"
+        accounts_forget_server "$SRV_SEL_DIR"
         ui_ok "Deleted '$SRV_SEL_NAME'."
     else
         ui_err "Could not delete all of $SRV_SEL_DIR."

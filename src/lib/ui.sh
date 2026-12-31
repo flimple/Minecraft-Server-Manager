@@ -20,7 +20,8 @@ if [ -t 1 ] && [ -z "$NO_COLOR" ]; then
 fi
 
 declare -i UI_COLS=80 UI_LINES=24
-UI_OUT="" UI_PLAIN="" UI_PADDED=""
+UI_OUT="" UI_PLAIN="" UI_PADDED="" UI_TEXT=""
+DASH_USER=""
 
 toggle_desc() {
     descriptions=$(( ! descriptions ))
@@ -94,9 +95,16 @@ ui_pad() {
     UI_PADDED="$text$fill"
 }
 
-ui_ok()   { printf '  %s√%s %s\n' "$C_OK" "$C_OFF" "$1"; }
-ui_err()  { printf '  %s! %s%s\n' "$C_ERR" "$1" "$C_OFF" >&2; }
-ui_info() { printf '  %s·%s %s\n' "$C_KEY" "$C_OFF" "$1"; }
+ui_private() {
+    UI_TEXT="$1"
+    [ -z "$DASH_USER" ] && return 0
+    [ -n "$SRV_ROOT" ] && UI_TEXT="${UI_TEXT//"$SRV_ROOT"/…}"
+    UI_TEXT="${UI_TEXT//"$PWD"/…}"
+}
+
+ui_ok()   { ui_private "$1"; printf '  %s√%s %s\n' "$C_OK" "$C_OFF" "$UI_TEXT"; }
+ui_err()  { ui_private "$1"; printf '  %s! %s%s\n' "$C_ERR" "$UI_TEXT" "$C_OFF" >&2; }
+ui_info() { ui_private "$1"; printf '  %s·%s %s\n' "$C_KEY" "$C_OFF" "$UI_TEXT"; }
 
 ui_pause() {
     ui_is_tty || return 0
@@ -111,10 +119,24 @@ ui_ask() {
     [ -t 1 ] && printf '\e[?25h'
     printf '  %s%s%s' "$C_KEY" "$prompt" "$C_OFF"
     [ -n "$default" ] && printf ' %s[%s]%s' "$C_DIM" "$default" "$C_OFF"
-    read -e -r -p " : " REPLY
+    if [ -n "$DASH_USER" ]; then
+        IFS= read -r -t 300 -n 1000 -p " : " REPLY
+    else
+        read -e -r -p " : " REPLY
+    fi
     rc=$?
+    REPLY="${REPLY//[[:cntrl:]]/}"
     [ -t 1 ] && printf '\e[?25l'
     REPLY="${REPLY:-$default}"
+    return $rc
+}
+
+ui_ask_secret() {
+    local rc
+    printf '  %s%s%s : ' "$C_KEY" "$1" "$C_OFF"
+    IFS= read -rs -t 300 -n 1000 REPLY
+    rc=$?
+    echo ""
     return $rc
 }
 
@@ -149,7 +171,8 @@ ui_spin() {
     rc=$?
     printf '\r\e[K'
     if (( rc == 0 )); then ui_ok "$message"; else ui_err "$message: failed"; fi
-    cat "$dir/err" >&2
+    ui_private "$(< "$dir/err")"
+    [ -n "$UI_TEXT" ] && printf '%s\n' "$UI_TEXT" >&2
     UI_OUT=$(< "$dir/out")
     rm -rf "$dir"
     return $rc

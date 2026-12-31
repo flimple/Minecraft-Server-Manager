@@ -74,7 +74,7 @@ _mods_render_server_box() {
     open_box
     box_row "server" "$srv_name"
     box_row "loader/ver" "$info"
-    box_row "path" "$srv_dir"
+    [ -n "$DASH_USER" ] || box_row "path" "$srv_dir"
     close_box
 }
 
@@ -179,7 +179,7 @@ modrinth_install() (
         fi
         mv "$tmp_dir/${names[i]}" "$mods_dir/${names[i]}" || return 1
     done
-    echo "${C_OK}Installed ${#names[@]} file(s) in $mods_dir. Restart the server to load them.${C_OFF}"
+    echo "${C_OK}Installed ${#names[@]} file(s). Restart the server to load them.${C_OFF}"
 )
 
 mods_format_jar_label() {

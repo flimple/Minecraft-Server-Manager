@@ -15,6 +15,10 @@ I plan to include multi server management, multi server hosting, server version 
 - Edit `server.properties` and the memory of a server.
 - Back up and restore servers, even while they run.
 - Search, install, enable and disable mods from Modrinth, for Fabric and Forge servers.
+- Give a server a public address with [playit.gg](https://playit.gg).
+- Set a server resource pack.
+- Let other people control chosen servers through an SSH dashboard, over Tailscale only.
+- Block floods and common attacks that come from the internet.
 
 ### Work Plan
 
@@ -66,6 +70,48 @@ Use `type/name`, for example `fabric/survival`, when two servers share a name.
 Pick Mods in the main menu or in a server. `/` searches, Enter installs, and Tab shows the installed mods, where Enter turns a mod on or off. Restart the server to apply changes.
 
 Required dependencies are installed too. If an older version of a mod is replaced, its file is kept in the `mods` folder as `.jar.disabled`.
+
+### Public address with playit
+
+playit is off by default, because its relay adds some ping. Players who join over Tailscale or your own network are not affected, even while playit is on.
+
+1. Open a server, pick Settings, then Playit.
+2. The first time, open the link that is shown and approve it with your playit account.
+3. Start or restart the server. Its address is shown in the `playit` row of the server.
+
+The address belongs to the port of the server: changing the port gives a new address, and servers with the same port share one. Turning playit off takes effect at the next restart and closes the tunnel. The tunnel itself stays in your playit account until you delete it there.
+
+The key of your playit account is kept in `src/data/playit`. Do not share that folder.
+
+### Accounts and the SSH dashboard
+
+Accounts are for the people who help you run your servers. They are kept in `src/data/accounts.json`, with hashed passwords.
+
+1. Pick Accounts in the main menu, then SSH dashboard, to turn it on. It needs `sudo`, Tailscale and `openssh-server`.
+2. Open a server, pick Settings, then Access, to give a new or existing account permissions for that server.
+3. They connect with `ssh mcsm@<tailscale ip>` and sign in with their username and password.
+
+They only see their servers and the actions you allowed. The connection closes when they leave. An account is locked for 5 minutes after 5 wrong passwords. What they do is logged in `src/data/dashboard.log`.
+
+The `admin` account can open the whole manager and a normal terminal as your user. Its first password is `admin`, which has to be changed before it can do anything. Your own SSH logins do not change.
+
+Give `mods` only to people you trust with the whole machine, because a mod can run any code. `console` is the same as being an operator in the game, and includes stopping the server.
+
+### Protection
+
+Pick Protection in the main menu to turn it on. It needs `sudo` and installs a small firewall service, `mcsm-guard`, for the ports of your servers:
+
+- Each IP can open about 30 connections a minute, and 10 at the same time. All of them together can open 50 a second.
+- An IP is blocked for 1 hour after 5 broken packets or bad logins in a minute, and for 24 hours after a Log4Shell attempt.
+- RCON ports are closed to the internet.
+
+Tailscale and your own network are not limited. It works for players who join through playit too, which shows them as `127.x.x.x`. After an update of this app, pick Update there.
+
+It cannot stop an attack that fills your whole internet connection. Only playit or your provider can. If that is a risk, use playit and do not share or forward your public IP.
+
+### Resource pack
+
+Open a server, pick Settings, then Resource pack, and enter a direct download link to the zip. The app downloads it once to check it and to fill in its SHA-1. Use Refresh when the file behind the link has changed.
 
 ### Backups
 

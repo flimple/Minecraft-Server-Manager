@@ -12,6 +12,7 @@ Usage: ./serv.sh [command]
   stop   <server>   stop a server and wait for it to save
   backup <server>   back up a server, even while it runs
   stop-all          stop every running server
+  dashboard         sign in with an account, used by the SSH dashboard
   setup             run the setup again
 
 <server> is a name, or type/name when two servers share a name.
@@ -34,6 +35,7 @@ case "${1:-}" in
     "") launch_navigation ;;
     list) servers_print ;;
     stop-all) servers_stop_all ;;
+    dashboard) dashboard_main ;;
     start|stop|backup)
         servers_find "${2:-}" || exit 1
         case "$1" in

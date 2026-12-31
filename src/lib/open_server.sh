@@ -4,9 +4,13 @@ _open_srv_valid_port() {
     [[ "$1" =~ ^[0-9]{4,5}$ ]] && (( 10#$1 >= 1024 && 10#$1 <= 65535 ))
 }
 
+_open_srv_meta() {
+    [ -f "$1/server.meta.json" ] && jq -r --arg key "$2" '.[$key] // empty' "$1/server.meta.json" 2>/dev/null
+}
+
 _open_srv_ram() {
-    local ram=""
-    [ -f "$1/server.meta.json" ] && ram=$(jq -r '.ram_mb // empty' "$1/server.meta.json" 2>/dev/null)
+    local ram
+    ram=$(_open_srv_meta "$1" ram_mb)
     [[ "$ram" =~ ^[0-9]+$ ]] || ram=4096
     printf '%s' "$ram"
 }
@@ -28,12 +32,12 @@ _open_srv_pick_ram() {
     done
 }
 
-_open_srv_set_ram() {
+_open_srv_set_meta() {
     local meta="$1/server.meta.json" new
     if [ -f "$meta" ]; then
-        new=$(jq --argjson ram "$2" '.ram_mb = $ram' "$meta") || return 1
+        new=$(jq --arg key "$2" --argjson value "$3" '.[$key] = $value' "$meta") || return 1
     else
-        new=$(jq -n --argjson ram "$2" '{ram_mb: $ram}') || return 1
+        new=$(jq -n --arg key "$2" --argjson value "$3" '{($key): $value}') || return 1
     fi
     printf '%s\n' "$new" > "$meta"
 }
@@ -61,7 +65,9 @@ _open_srv_new_session() {
 }
 
 _open_srv_send() {
-    tmux send-keys -t "=$SRV_SESSION:" -l "$1" && tmux send-keys -t "=$SRV_SESSION:" Enter
+    local text="$1"
+    [[ "$text" == *\; ]] && text="${text%;}\\;"
+    tmux send-keys -t "=$SRV_SESSION:" -l -- "$text" && tmux send-keys -t "=$SRV_SESSION:" Enter
 }
 
 _open_srv_write_runner() {
@@ -76,9 +82,9 @@ trap : INT
 
 printf '\n=== %s: started with %s MB ===\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$ram_mb" >> "$log"
 if [ -f run.sh ]; then
-    JDK_JAVA_OPTIONS="-Xms${ram_mb}M -Xmx${ram_mb}M ${JDK_JAVA_OPTIONS:-}" bash run.sh nogui 2>&1 | tee -ai "$log"
+    JDK_JAVA_OPTIONS="-Xms${ram_mb}M -Xmx${ram_mb}M -Dlog4j2.formatMsgNoLookups=true ${JDK_JAVA_OPTIONS:-}" bash run.sh nogui 2>&1 | tee -ai "$log"
 else
-    java -Xms"${ram_mb}M" -Xmx"${ram_mb}M" -jar "$jar" nogui 2>&1 | tee -ai "$log"
+    java -Xms"${ram_mb}M" -Xmx"${ram_mb}M" -Dlog4j2.formatMsgNoLookups=true -jar "$jar" nogui 2>&1 | tee -ai "$log"
 fi
 status=${PIPESTATUS[0]}
 rm -f .msm.running
@@ -109,7 +115,7 @@ _open_srv_wait_ready() {
 
 _open_srv_start() {
     local dir="$1" name="$2" type="$3" version="$4" port="$5"
-    local jar="" session cmd ram rc missing
+    local jar="" session cmd ram rc missing address
     local -i offset
 
     for missing in tmux java; do
@@ -127,7 +133,7 @@ _open_srv_start() {
     [ "$SRV_STATE" = crashed ] && tmux kill-session -t "=$SRV_SESSION" 2>/dev/null
 
     if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
-        ui_err "Port $port is already in use. Stop the other server or change the port in Properties."
+        ui_err "Port $port is already in use. Stop the other server or change the port in Settings."
         return 1
     fi
 
@@ -150,6 +156,7 @@ _open_srv_start() {
     fi
 
     mkdir -p "$dir/logs" && _open_srv_write_runner "$dir" || return 1
+    playit_apply "$dir" "$port"
     ram=$(_open_srv_ram "$dir")
     offset=$(stat -c %s "$dir/logs/msm.log" 2>/dev/null)
     session=$(_open_srv_new_session "$name")
@@ -167,7 +174,9 @@ _open_srv_start() {
     UI_SKIP=1 ui_spin "Starting $name" _open_srv_wait_ready "$dir" "$offset"
     rc=$?
     case $rc in
-        0) ui_info "Players can join on port $port." ;;
+        0) ui_info "Players can join on port $port."
+           address=$(_open_srv_meta "$dir" playit_address)
+           [ -n "$address" ] && ui_info "Public address: $address" ;;
         1) ui_err "'$name' stopped while starting. The last lines of its log:"
            tail -n 12 "$dir/logs/msm.log" | _open_srv_clean_log ;;
         *) ui_info "'$name' is still starting in the background."; rc=0 ;;
@@ -214,6 +223,7 @@ _open_srv_stop() {
             ;;
     esac
     [ -n "$SRV_SESSION" ] && tmux kill-session -t "=$SRV_SESSION" 2>/dev/null
+    playit_stop_unused
     return 0
 }
 
@@ -241,6 +251,7 @@ servers_stop_all() {
             failed=1
         fi
     done
+    playit_stop_unused
     return $failed
 }
 
@@ -252,9 +263,8 @@ stop_all_servers() {
     ui_pause
 }
 
-_open_srv_console_cmd() {
-    ui_ask "Command, without the /"
-    [ -z "$REPLY" ] && return 0
+_open_srv_command() {
+    local command="$2"
     servers_refresh_state "$1"
     if [ "$SRV_STATE" != running ]; then
         ui_err "The server is not running."
@@ -262,16 +272,60 @@ _open_srv_console_cmd() {
     fi
     local log="$1/logs/msm.log" offset
     offset=$(stat -c %s "$log" 2>/dev/null)
-    _open_srv_send "$REPLY" || return 1
+    dash_log "$1: $command"
+    _open_srv_send "$command" || return 1
     sleep 0.6
-    tail -c +"$(( offset + 1 ))" "$log" | tail -n 15 | _open_srv_clean_log
+    tail -c +"$(( offset + 1 ))" "$log" | tail -n 15
+}
+
+_open_srv_console_cmd() {
+    ui_ask "Command, without the /"
+    [ -z "$REPLY" ] && return 0
+    _open_srv_command "$1" "$REPLY" | _open_srv_clean_log
+}
+
+_open_srv_players() {
+    local dir="$1" name="$2" command
+    nav_pick_list "$(display_sub_title "Players")
+  $name" -- "Online — who is playing now" "Kick" "Ban" "Unban" "Allow — add to the whitelist" \
+        "Disallow — remove from the whitelist" "Whitelist on — only listed players can join" \
+        "Whitelist off — everyone can join" "Back" || return 0
+    echo ""
+    case "${NAV_PICK_VALUE%% — *}" in
+        Online)          command="list" ;;
+        Kick)            command="kick" ;;
+        Ban)             command="ban" ;;
+        Unban)           command="pardon" ;;
+        Allow)           command="whitelist add" ;;
+        Disallow)        command="whitelist remove" ;;
+        "Whitelist on")  command="whitelist on" ;;
+        "Whitelist off") command="whitelist off" ;;
+        Back)            return 0 ;;
+    esac
+    if [[ "$command" =~ ^(kick|ban|pardon|whitelist\ (add|remove))$ ]]; then
+        ui_ask "Player name (blank to cancel)"
+        [ -z "$REPLY" ] && return 0
+        if [[ ! "$REPLY" =~ ^[A-Za-z0-9_.]{1,32}$ ]]; then
+            ui_err "That is not a player name."
+            ui_pause
+            return 0
+        fi
+        command+=" $REPLY"
+    fi
+    if [ -n "$DASH_USER" ] && ! dash_allows Players "$dir"; then
+        ui_err "You may not do that anymore."
+    else
+        _open_srv_command "$dir" "$command" | grep -vE '/[0-9a-fA-F.:[]+:[0-9]+' | _open_srv_clean_log
+    fi
+    ui_pause
 }
 
 _open_srv_clean_log() {
     local line
     while IFS= read -r line || [ -n "$line" ]; do
         ui_strip "$line"
-        line="${UI_PLAIN//[[:cntrl:]]/}"
+        ui_private "$UI_PLAIN"
+        line="${UI_TEXT//[[:cntrl:]]/}"
         line="${line:0:UI_COLS-4}"
         case "$line" in
             *ERROR*|*FATAL*|*Exception*|*crashed*) printf '  %s%s%s\n' "$C_ERR" "$line" "$C_OFF" ;;
@@ -328,6 +382,8 @@ _open_srv_properties() {
         while IFS= read -r key; do
             [[ " ${common[*]} " == *" $key "* ]] || keys+=("$key")
         done < <(sed -nE 's/^([A-Za-z0-9._-]+)=.*/\1/p' "$file")
+        [ -n "$DASH_USER" ] && keys=(motd gamemode difficulty max-players white-list pvp
+            view-distance simulation-distance spawn-protection)
         for i in "${!keys[@]}"; do
             values+=("$(_servers_read_prop "$file" "${keys[i]}")")
             labels+=("${keys[i]} — ${values[i]:-(not set)}")
@@ -363,7 +419,9 @@ _open_srv_properties() {
                 continue
             fi
         fi
-        if _open_srv_set_prop "$file" "$key" "$value"; then
+        if ! dash_allows Properties "$1"; then
+            note="${C_ERR}! You may not do that anymore.${C_OFF}"
+        elif dash_log "$1: $key=$value" && _open_srv_set_prop "$file" "$key" "$value"; then
             note="${C_OK}√ $key = $value${C_OFF}"
         else
             note="${C_ERR}! Could not save $key.${C_OFF}"
@@ -385,22 +443,59 @@ _open_srv_header() {
     box_row "status" "$label"
     box_row "server" "$type $version"
     box_row "port" "$port"
+    net_rows "$port" "$playit"
     box_row "memory" "$ram MB"
-    box_row "folder" "$dir"
+    [ -n "$DASH_USER" ] || box_row "folder" "$dir"
     close_box
+}
+
+_open_srv_settings() {
+    local dir="$1" name="$2" port="$3" ram
+    local -i start=0
+
+    while true; do
+        servers_refresh_state "$dir"
+        ram=$(_open_srv_ram "$dir")
+        NAV_START_INDEX=$start nav_pick_list "$(display_sub_title "Settings"
+            open_box
+            net_rows "$port" "$(playit_label "$dir" "$SRV_STATE")"
+            close_box)
+  $name, restart the server to apply changes" -- \
+            "Playit — $(playit_label "$dir" "$SRV_STATE")" \
+            "Resource pack — the pack that players are asked to download" \
+            "Properties — edit server.properties" \
+            "Memory — $ram MB" "Access — who can control this server over SSH" "Back" || return 0
+        start=$NAV_PICK_INDEX
+        echo ""
+        case "${NAV_PICK_VALUE%% — *}" in
+            Playit)          playit_toggle "$dir" || ui_err "playit was not changed."; ui_pause ;;
+            "Resource pack") resource_pack_menu "$dir" "$name" ;;
+            Properties)      _open_srv_properties "$dir" "$name" ;;
+            Memory)
+                if _open_srv_pick_ram "$(display_sub_title "Memory")
+  $name now uses $ram MB, a change applies on the next start"; then
+                    _open_srv_set_meta "$dir" ram_mb "$RAM_PICK" || { ui_err "Could not save the memory setting."; ui_pause; }
+                fi
+                ;;
+            Access)          accounts_server_menu "$dir" "$name" ;;
+            Back)            return 0 ;;
+        esac
+    done
 }
 
 _open_srv_manage() {
     local dir="$1" name="$2" type="$3" version="$4" port="$5"
-    local shown_state ram action
-    local -a actions
+    local shown_state ram action playit
+    local -a actions all
 
+    net_load
     while true; do
         servers_refresh_state "$dir"
         shown_state="$SRV_STATE"
         ram=$(_open_srv_ram "$dir")
         port=$(_servers_read_prop "$dir/server.properties" server-port)
         port="${port:-$5}"
+        playit=$(playit_label "$dir" "$shown_state")
 
         case "$shown_state" in
             running) actions=("Console — watch and type in the live console" "Command — send one command" "Stop" "Restart") ;;
@@ -409,8 +504,16 @@ _open_srv_manage() {
         esac
         [ "$shown_state" != crashed ] && actions+=("Logs — follow the server log")
         [[ "$type" =~ ^(fabric|forge)$ ]] && actions+=("Mods — search, install and toggle mods")
-        actions+=("Properties — edit server.properties" "Memory — change how much the server can use"
+        [ "$shown_state" = running ] && actions+=("Players — whitelist, kick and ban")
+        actions+=("Settings — playit, resource pack, properties, memory and access"
             "Backup — save a copy of the whole server" "Back")
+        if [ -n "$DASH_USER" ]; then
+            accounts_can "$DASH_USER" "$dir" see || return 0
+            all=("${actions[@]}") actions=()
+            for action in "${all[@]:0:${#all[@]}-1}" "Properties — edit the common settings" "Back"; do
+                dash_allows "${action%% — *}" "$dir" && actions+=("$action")
+            done
+        fi
 
         NAV_LIVE=_open_srv_header nav_pick_list "" 12 -- "${actions[@]}"
         case $? in
@@ -419,6 +522,8 @@ _open_srv_manage() {
         esac
         action="${NAV_PICK_VALUE%% — *}"
         echo ""
+        dash_allows "$action" "$dir" || continue
+        dash_log "$dir: $action"
         case "$action" in
             Start)      _open_srv_start "$dir" "$name" "$type" "$version" "$port"; ui_pause ;;
             Stop)       _open_srv_stop "$dir" "$name"; ui_pause ;;
@@ -427,13 +532,9 @@ _open_srv_manage() {
             Command)    _open_srv_console_cmd "$dir"; ui_pause ;;
             Logs)       _open_srv_logs "$dir" "$name" ;;
             Mods)       install_mods "$dir" "$type" "$version" "$name" "$port" ;;
+            Settings)   _open_srv_settings "$dir" "$name" "$port" ;;
+            Players)    _open_srv_players "$dir" "$name" ;;
             Properties) _open_srv_properties "$dir" "$name" ;;
-            Memory)
-                if _open_srv_pick_ram "$(display_sub_title "Memory")
-  $name now uses $ram MB, a change applies on the next start"; then
-                    _open_srv_set_ram "$dir" "$RAM_PICK" || { ui_err "Could not save the memory setting."; ui_pause; }
-                fi
-                ;;
             Backup)     backup_run "$dir" "$type"; ui_pause ;;
             Back)       return 0 ;;
         esac

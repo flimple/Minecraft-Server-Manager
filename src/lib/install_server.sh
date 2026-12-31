@@ -21,13 +21,14 @@ install_list_versions() {
 }
 
 _install_verified() {
-    local url="$1" sha1="$2" target="$3"
+    local url="$1" sum="$2" target="$3" tool=sha1sum
+    (( ${#sum} == 64 )) && tool=sha256sum
     if ! _install_fetch -o "$target.part" "$url"; then
         rm -f "$target.part"
         ui_err "Could not download $url"
         return 1
     fi
-    if [ -n "$sha1" ] && [ "$(sha1sum < "$target.part" | cut -d' ' -f1)" != "$sha1" ]; then
+    if [ -n "$sum" ] && [ "$("$tool" < "$target.part" | cut -d' ' -f1)" != "$sum" ]; then
         rm -f "$target.part"
         ui_err "The download of ${target##*/} is corrupt, it was removed."
         return 1
