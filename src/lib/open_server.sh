@@ -115,7 +115,7 @@ _open_srv_wait_ready() {
 
 _open_srv_start() {
     local dir="$1" name="$2" type="$3" version="$4" port="$5"
-    local jar="" session cmd ram rc missing address
+    local jar="" session cmd ram rc missing address reason
     local -i offset
 
     for missing in tmux java; do
@@ -177,7 +177,9 @@ _open_srv_start() {
         0) ui_info "Players can join on port $port."
            address=$(_open_srv_meta "$dir" playit_address)
            [ -n "$address" ] && ui_info "Public address: $address" ;;
-        1) ui_err "'$name' stopped while starting. The last lines of its log:"
+        1) reason=$(errors_explain "$dir/logs/msm.log")
+           [ -z "$reason" ] || errors_print "$reason"
+           ui_err "'$name' stopped while starting. The last lines of its log:"
            tail -n 12 "$dir/logs/msm.log" | _open_srv_clean_log ;;
         *) ui_info "'$name' is still starting in the background."; rc=0 ;;
     esac
@@ -418,6 +420,7 @@ _open_srv_properties() {
                 note="${C_ERR}! The port must be between 1024 and 65535.${C_OFF}"
                 continue
             fi
+            [ "$key" = motd ] && value=$(motd_encode "$value")
         fi
         if ! dash_allows Properties "$1"; then
             note="${C_ERR}! You may not do that anymore.${C_OFF}"
@@ -447,6 +450,10 @@ _open_srv_header() {
     box_row "memory" "$ram MB"
     [ -n "$DASH_USER" ] || box_row "folder" "$dir"
     close_box
+    if [ -n "$problem" ]; then
+        ui_private "$problem"
+        fold -s -w $(( UI_COLS > 40 ? UI_COLS - 4 : 36 )) <<< "$UI_TEXT" | sed "s/^/  $C_ERR/; s/\$/$C_OFF/"
+    fi
 }
 
 _open_srv_settings() {
@@ -462,6 +469,7 @@ _open_srv_settings() {
             close_box)
   $name, restart the server to apply changes" -- \
             "Playit — $(playit_label "$dir" "$SRV_STATE")" \
+            "Appearance — the text and icon in the server list" \
             "Resource pack — the pack that players are asked to download" \
             "Properties — edit server.properties" \
             "Memory — $ram MB" "Access — who can control this server over SSH" "Back" || return 0
@@ -469,6 +477,7 @@ _open_srv_settings() {
         echo ""
         case "${NAV_PICK_VALUE%% — *}" in
             Playit)          playit_menu "$dir" "$name" "$port" ;;
+            Appearance)      appearance_menu "$dir" "$name" ;;
             "Resource pack") resource_pack_menu "$dir" "$name" ;;
             Properties)      _open_srv_properties "$dir" "$name" ;;
             Memory)
@@ -485,7 +494,7 @@ _open_srv_settings() {
 
 _open_srv_manage() {
     local dir="$1" name="$2" type="$3" version="$4" port="$5"
-    local shown_state ram action playit
+    local shown_state ram action playit problem away
     local -a actions all
 
     net_load
@@ -497,15 +506,23 @@ _open_srv_manage() {
         port="${port:-$5}"
         playit=$(playit_label "$dir" "$shown_state")
 
+        problem="" away=0
+        [ "$shown_state" = crashed ] && dash_allows Logs "$dir" && problem=$(errors_explain "$dir/logs/msm.log")
+
         case "$shown_state" in
             running) actions=("Console — watch and type in the live console" "Command — send one command" "Stop" "Restart") ;;
             crashed) actions=("Logs — see what went wrong" "Start" "Console — open the closed session") ;;
             *)       actions=("Start") ;;
         esac
         [ "$shown_state" != crashed ] && actions+=("Logs — follow the server log")
-        [[ "$type" =~ ^(fabric|forge)$ ]] && actions+=("Mods — search, install and toggle mods")
+        [ "$shown_state" = crashed ] && [ -n "$DASH_USER" ] && ! dash_allows Start "$dir" && actions+=("Restart")
+        if [[ "$type" =~ ^(fabric|forge)$ ]]; then
+            [ -n "$DASH_USER" ] || away=$(modpack_turned_away "$dir" | grep -c .)
+            actions+=("Mods — search, install and toggle mods"
+                "Modpack — $( (( away )) && echo "! players with missing mods were turned away $away times" || echo "install a pack, or make one for your players")")
+        fi
         [ "$shown_state" = running ] && actions+=("Players — whitelist, kick and ban")
-        actions+=("Settings — playit, resource pack, properties, memory and access"
+        actions+=("Settings — playit, text and icon, resource pack, properties, memory and access"
             "Backup — save a copy of the whole server" "Back")
         if [ -n "$DASH_USER" ]; then
             accounts_can "$DASH_USER" "$dir" see || return 0
@@ -532,6 +549,7 @@ _open_srv_manage() {
             Command)    _open_srv_console_cmd "$dir"; ui_pause ;;
             Logs)       _open_srv_logs "$dir" "$name" ;;
             Mods)       install_mods "$dir" "$type" "$version" "$name" "$port" ;;
+            Modpack)    modpack_menu "$dir" "$name" "$type" "$version" ;;
             Settings)   _open_srv_settings "$dir" "$name" "$port" ;;
             Players)    _open_srv_players "$dir" "$name" ;;
             Properties) _open_srv_properties "$dir" "$name" ;;

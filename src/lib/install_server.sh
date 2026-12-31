@@ -47,11 +47,16 @@ _install_vanilla() {
     _install_verified "$url" "$sha1" "$dir/server.jar"
 }
 
+install_latest_loader() {
+    case "$1" in
+        fabric) _install_fetch "$FABRIC_META/loader/$2" | jq -r '(map(select(.loader.stable)) + .)[0].loader.version // empty' ;;
+        forge)  _install_fetch "$FORGE_PROMOS" | jq -r --arg v "$2" '.promos | .[$v + "-recommended"] // .[$v + "-latest"] // empty' ;;
+    esac
+}
+
 _install_fabric() {
     local dir="$1" version="$2" loader="$3" installer
-    if [ "$loader" = latest ]; then
-        loader=$(_install_fetch "$FABRIC_META/loader/$version" | jq -r '(map(select(.loader.stable)) + .)[0].loader.version // empty')
-    fi
+    [ "$loader" = latest ] && loader=$(install_latest_loader fabric "$version")
     installer=$(_install_fetch "$FABRIC_META/installer" | jq -r '(map(select(.stable)) + .)[0].version // empty')
     if [ -z "$loader" ] || [ -z "$installer" ]; then
         ui_err "Fabric has no loader for Minecraft $version, or could not be reached."
@@ -66,9 +71,7 @@ _install_forge() {
         ui_err "The Forge installer needs Java. Install Java first."
         return 1
     fi
-    if [ "$loader" = latest ]; then
-        loader=$(_install_fetch "$FORGE_PROMOS" | jq -r --arg v "$version" '.promos | .[$v + "-recommended"] // .[$v + "-latest"] // empty')
-    fi
+    [ "$loader" = latest ] && loader=$(install_latest_loader forge "$version")
     if [ -z "$loader" ]; then
         ui_err "Forge has no version for Minecraft $version, or could not be reached."
         return 1

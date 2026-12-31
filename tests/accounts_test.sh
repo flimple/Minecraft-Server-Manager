@@ -24,6 +24,11 @@ accounts_can bob "$one" see && fail "access by default"
 accounts_toggle_perm bob "$one" start
 accounts_can bob "$one" start && accounts_can bob "$one" see || fail "granting start"
 accounts_can bob "$one" stop && fail "stop was not granted"
+accounts_toggle_perm bob "$two" restart
+DASH_USER=bob
+dash_allows Restart "$two" || fail "restart is not allowed"
+for action in Start Stop Command Logs; do dash_allows "$action" "$two" && fail "restart also gives $action"; done
+DASH_USER=""
 accounts_can bob "$two" start && fail "access leaks to another server"
 DASH_USER=bob
 dash_allows Start "$one" || fail "start is not allowed"

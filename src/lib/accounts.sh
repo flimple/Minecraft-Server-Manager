@@ -1,11 +1,12 @@
 #!/bin/bash
 
 declare -r ACCOUNTS_DB="data/accounts.json"
-declare -ra ACCOUNT_PERMS=(see start stop console logs players mods properties backup)
+declare -ra ACCOUNT_PERMS=(see start stop restart console logs players mods properties backup)
 declare -rA ACCOUNT_PERM_TEXT=(
     [see]="the server is on their dashboard"
     [start]="start the server"
     [stop]="stop the server"
+    [restart]="restart the server while it runs or after a crash, without start or stop"
     [console]="send any command as the server, and read the log"
     [logs]="read the log, including the IPs of players"
     [players]="whitelist, kick and ban"

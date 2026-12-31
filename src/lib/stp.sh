@@ -7,7 +7,7 @@ as_root() {
 }
 
 packages=()
-for tool in curl jq tmux figlet; do
+for tool in curl jq tmux figlet unzip zip; do
     command -v "$tool" >/dev/null 2>&1 || packages+=("$tool")
 done
 need_java=0

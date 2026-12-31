@@ -16,7 +16,9 @@ I plan to include multi server management, multi server hosting, server version 
 - Back up and restore servers, even while they run.
 - Search, install, enable and disable mods from Modrinth, for Fabric and Forge servers.
 - Give a server a public address with [playit.gg](https://playit.gg).
-- Set a server resource pack.
+- Set the text and icon in the server list, and a server resource pack.
+- Install Modrinth modpacks, and make a pack with the mods your players need.
+- See in plain words why a server crashed.
 - Let other people control chosen servers through an SSH dashboard, over Tailscale only.
 - Block floods and common attacks that come from the internet.
 
@@ -39,7 +41,7 @@ cd Minecraft-Server-Manager
 ./setup.sh
 ```
 
-Then follow the prompted instructions. The setup installs what is missing: `curl`, `jq`, `tmux`, `figlet` and Java. Recent Minecraft versions need a recent Java (26.x needs Java 25).
+Then follow the prompted instructions. The setup installs what is missing: `curl`, `jq`, `tmux`, `figlet`, `unzip`, `zip` and Java. Recent Minecraft versions need a recent Java (26.x needs Java 25).
 
 ## Usage
 
@@ -71,6 +73,20 @@ Pick Mods in the main menu or in a server. `/` searches, Enter installs, and Tab
 
 Required dependencies are installed too. If an older version of a mod is replaced, its file is kept in the `mods` folder as `.jar.disabled`.
 
+### Modpacks
+
+Modrinth packs (`.mrpack`) for Fabric and Forge are supported.
+
+- **New server:** pick Create, then modpack. The Minecraft and loader versions come from the pack.
+- **Existing server:** stop it, open it and pick Modpack, then Install. Only packs for the same Minecraft version are offered. The server is backed up first. Installing another version of the pack replaces its mods. The world, `server.properties`, whitelist and operators are kept, but config files can be replaced.
+- **Player pack:** makes a `.mrpack` file in the server folder with the mods that players need. Send it to them, and they import it in the Modrinth App or Prism Launcher. Mods that only the server needs are left out. Mods that are not on Modrinth are copied into the file.
+
+When the server turns a player away for missing or wrong mods, the Modpack row of the server says so. A game that closes the connection itself cannot be recognized.
+
+### Text and icon
+
+Open a server, pick Settings, then Appearance. Use `&` for colors, for example `&aGreen &lBold`. The icon can be a file or a link. A picture that is not a 64x64 PNG is resized if `imagemagick` is installed.
+
 ### Public address with playit
 
 playit is off by default, because its relay adds some ping. Players who join over Tailscale or your own network are not affected, even while playit is on.
@@ -100,6 +116,8 @@ They only see their servers and the actions you allowed. The connection closes w
 
 The `admin` account can open the whole manager and a normal terminal as your user. Its first password is `admin`, which has to be changed before it can do anything. Your own SSH logins do not change.
 
+`restart` lets someone restart a running or crashed server, without being able to start or stop it. Accounts with both `start` and `stop` can restart too.
+
 Give `mods` only to people you trust with the whole machine, because a mod can run any code. `console` is the same as being an operator in the game, and includes stopping the server.
 
 ### Protection
@@ -124,7 +142,7 @@ Backups are kept in the `backups` folder, next to `servers`. Restoring one first
 
 ## Tests
 
-They work offline and need `tmux` and `jq`. Run from the root of the repo:
+They work offline and need `tmux`, `jq`, `zip` and `unzip`. Run from the root of the repo:
 
 ```bash
 for t in tests/*_test.sh; do bash "$t" & done; wait

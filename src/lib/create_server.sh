@@ -13,6 +13,7 @@ _create_free_port() {
 _create_header() {
     display_sub_title "Create Server"
     open_box
+    [ -z "$PACK_NAME" ] || box_row "modpack" "$PACK_NAME $PACK_VERSION"
     box_row "type" "${type:--}"
     box_row "version" "${version:--}"
     [[ "$type" =~ ^(fabric|forge)$ ]] && box_row "loader" "${loader:--}"
@@ -48,10 +49,17 @@ create_server_files() {
 }
 
 create_server_menu() {
+    _create_server_steps
+    modpack_forget
+    [ -z "$CREATED_DIR" ] || _open_srv_manage "$CREATED_DIR" "$CREATED_NAME" "$CREATED_TYPE" "$CREATED_VERSION" "$CREATED_PORT"
+}
+
+_create_server_steps() {
     local type="" version="" loader="" name="" port="" ram="" eula=false error="" dir total_ram
     local -i step=1 direction=1
     local -a types versions
 
+    CREATED_DIR=""
     servers_discover
     mapfile -t types < <(jq -r 'keys[]' "$SERVERS_CONFIG")
     total_ram=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2>/dev/null)
@@ -60,8 +68,15 @@ create_server_menu() {
         ui_size
         case $step in
             1)
-                type=""
-                nav_pick_list "$(_create_header "Which kind of server?")" -- "${types[@]}" || return 0
+                type="" version="" loader=""
+                modpack_forget
+                nav_pick_list "$(_create_header "Which kind of server?")" -- "${types[@]}" "modpack — a server with a pack from Modrinth" || return 0
+                if (( NAV_PICK_INDEX == ${#types[@]} )); then
+                    echo ""
+                    modpack_pick || continue
+                    type="$PACK_TYPE" version="$PACK_MC" loader="$PACK_LOADER" step=4
+                    continue
+                fi
                 type="${types[NAV_PICK_INDEX]}"
                 ui_clear
                 _create_header "Which Minecraft version?"
@@ -149,6 +164,7 @@ create_server_menu() {
         esac
         step=$(( step + direction ))
         [ "$type" = vanilla ] && (( step == 3 )) && step=$(( step + direction ))
+        [ -n "$PACK_NAME" ] && (( step == 3 )) && step=1
     done
 
     if ! create_server_files "$dir" "$name" "$type" "$version" "$loader" "$port" "$ram" "$eula"; then
@@ -160,6 +176,9 @@ create_server_menu() {
     if ! ui_spin "Downloading the $type $version server" install_server_files "$dir" "$type" "$version"; then
         ui_info "The download is tried again when you start the server."
     fi
+    if [ -n "$PACK_NAME" ] && ! modpack_install "$dir"; then
+        ui_info "The server has no mods yet. Try again in its Modpack page."
+    fi
     ui_pause
-    _open_srv_manage "$dir" "$name" "$type" "$version" "$port"
+    CREATED_DIR="$dir" CREATED_NAME="$name" CREATED_TYPE="$type" CREATED_VERSION="$version" CREATED_PORT="$port"
 }

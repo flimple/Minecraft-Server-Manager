@@ -5,7 +5,9 @@ dash_allows() {
     [ -z "$DASH_USER" ] && return 0
     case "$1" in
         Back)       return 0 ;;
-        Restart)    accounts_can "$DASH_USER" "$2" start && accounts_can "$DASH_USER" "$2" stop; return ;;
+        Restart)    accounts_can "$DASH_USER" "$2" restart ||
+                        { accounts_can "$DASH_USER" "$2" start && accounts_can "$DASH_USER" "$2" stop; }
+                    return ;;
         Logs)       accounts_can "$DASH_USER" "$2" logs || accounts_can "$DASH_USER" "$2" console; return ;;
         Command)    perm=console ;;
         Start|Stop|Players|Mods|Properties|Backup) perm="${1,,}" ;;

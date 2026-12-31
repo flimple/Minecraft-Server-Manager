@@ -10,8 +10,20 @@ declare -r PLAYIT_AGENTS="$PLAYIT_DIR/agents"
 declare -r PLAYIT_JQ='def local_port: first(.agent_config.fields[] | select(.name == "local_port") | .value)
     // (.display_address | split(":")[1]);'
 
+_playit_explain() {
+    case "$1" in
+        *EmailMustBeVerified*|*RequiresVerifiedAccount*|*GuestAccountNotAllowed*)
+            echo "Verify the email address of your playit account first: https://playit.gg/account" ;;
+        *'"auth"'*)            echo "The key of this agent does not work anymore. Add the agent again in Settings, Playit, Agent." ;;
+        *Premium*)             echo "This needs playit Premium." ;;
+        *AgentVersionTooOld*|*'"validation"'*|*path-not-found*)
+            echo "playit has changed and this app does not fit anymore. Update this app." ;;
+        ""|*'"internal"'*)     echo "playit has a problem right now. Try again later." ;;
+    esac
+}
+
 _playit_api() {
-    local response auth=""
+    local response auth="" data reason
     [ -f "$PLAYIT_SECRET" ] && auth="header = \"Authorization: Agent-Key $(< "$PLAYIT_SECRET")\""
     if ! response=$(curl -sS --proto '=https' --connect-timeout 10 --max-time 30 -A "minecraft-server-manager/1.0" \
         -H "Content-Type: application/json" -d "$2" -K - "$PLAYIT_API/$1" <<< "$auth"); then
@@ -19,7 +31,10 @@ _playit_api() {
         return 1
     fi
     if ! jq -e '.status == "success"' <<< "$response" >/dev/null 2>&1; then
-        ui_err "playit refused $1: $(jq -c '.data' <<< "$response" 2>/dev/null)"
+        data=$(jq -c '.data // empty' <<< "$response" 2>/dev/null)
+        reason=$(_playit_explain "$data")
+        [ -z "$reason" ] || ui_err "$reason"
+        ui_err "playit refused $1: ${data:-no readable answer}"
         return 1
     fi
     jq -c '.data' <<< "$response"
