@@ -30,6 +30,8 @@ done
 case "$path" in
     v1/agents/rundata) ;;
     v1/tunnels/create)
+        jq -e '.protocol == {type: "tunnel-type", details: "minecraft-java"} and .endpoint.type == "region" and (has("ports") or has("alloc") | not)' <<< "$body" >/dev/null ||
+            { echo '{"status":"error","data":{"type":"validation","message":"failed to parse"}}'; exit 0; }
         new=$(jq --argjson body "$body" '.tunnels += [{id: "t\(.tunnels | length)", name: $body.name, port_type: "tcp", disabled_reason: null,
             display_address: "mc\(.tunnels | length).joinmc.link", agent_config: $body.origin.data.config}]' "$api") ;;
     tunnels/enable)

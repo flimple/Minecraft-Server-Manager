@@ -73,8 +73,9 @@ _playit_on_port() {
 
 _playit_create() {
     _playit_api v1/tunnels/create "$(jq -n --arg agent "$1" --arg port "$2" --arg ip "$3" '{
-        name: "mcsm-\($port)", enabled: true, alloc: null, firewall_id: null,
-        ports: {type: "tunnel-type", details: "minecraft-java"},
+        name: "mcsm-\($port)", enabled: true,
+        protocol: {type: "tunnel-type", details: "minecraft-java"},
+        endpoint: {type: "region", details: {region: "global", port: null}},
         origin: {type: "agent", data: {agent_id: $agent, config: {fields: [
             {name: "local_ip", value: $ip}, {name: "local_port", value: $port}]}}}}')" | jq -er '.id'
 }
