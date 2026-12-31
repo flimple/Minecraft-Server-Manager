@@ -1,673 +1,447 @@
 #!/bin/bash
 
-_open_srv_pid_file() {
-    local srv_dir="$1"
-    printf '%s/.msm.pid\n' "$srv_dir"
+_open_srv_valid_port() {
+    [[ "$1" =~ ^[0-9]{4,5}$ ]] && (( 10#$1 >= 1024 && 10#$1 <= 65535 ))
 }
 
-_open_srv_session_name() {
-    local srv_name="$1"
-    local clean
-    clean=$(printf '%s' "$srv_name" | tr -cs 'A-Za-z0-9_-' '_')
-    printf 'msm_%s\n' "$clean"
+_open_srv_ram() {
+    local ram=""
+    [ -f "$1/server.meta.json" ] && ram=$(jq -r '.ram_mb // empty' "$1/server.meta.json" 2>/dev/null)
+    [[ "$ram" =~ ^[0-9]+$ ]] || ram=4096
+    printf '%s' "$ram"
 }
 
-_open_srv_is_running() {
-    local srv_dir="$1" srv_name="$2" session pid_file pid
-
-    session=$(_open_srv_session_name "$srv_name")
-    if command -v tmux >/dev/null 2>&1 && tmux has-session -t "$session" 2>/dev/null; then
+_open_srv_pick_ram() {
+    local -a values=(2048 4096 6144 8192 12288)
+    nav_pick_list "$1" -- "2 GB" "4 GB — good for most servers" "6 GB" "8 GB" "12 GB" "Other — type an amount" || return 1
+    if (( NAV_PICK_INDEX < ${#values[@]} )); then
+        RAM_PICK="${values[NAV_PICK_INDEX]}"
         return 0
     fi
-    if command -v screen >/dev/null 2>&1 && screen -ls 2>/dev/null | grep -q "[[:space:]]${session}[[:space:]]"; then
-        return 0
-    fi
+    while true; do
+        echo ""
+        ui_ask "Memory in MB (blank to go back)"
+        [ -z "$REPLY" ] && return 1
+        RAM_PICK="$REPLY"
+        [[ "$RAM_PICK" =~ ^[1-9][0-9]{2,6}$ ]] && (( RAM_PICK >= 512 )) && return 0
+        ui_err "Enter a number of at least 512."
+    done
+}
 
-    pid_file=$(_open_srv_pid_file "$srv_dir")
-    if [ -f "$pid_file" ]; then
-        pid=$(< "$pid_file")
-        if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
-            return 0
-        fi
+_open_srv_set_ram() {
+    local meta="$1/server.meta.json" new
+    if [ -f "$meta" ]; then
+        new=$(jq --argjson ram "$2" '.ram_mb = $ram' "$meta") || return 1
+    else
+        new=$(jq -n --argjson ram "$2" '{ram_mb: $ram}') || return 1
     fi
-    return 1
+    printf '%s\n' "$new" > "$meta"
 }
 
 _open_srv_find_jar() {
-    local srv_dir="$1"
-    local candidate
-
-    for candidate in "$srv_dir/server.jar" "$srv_dir/fabric-server-launch.jar" "$srv_dir/run.jar"; do
-        if [ -f "$candidate" ]; then
-            printf '%s\n' "$candidate"
+    local dir="$1" name
+    for name in fabric-server-launch.jar server.jar run.jar; do
+        if [ -f "$dir/$name" ]; then
+            printf '%s' "$name"
             return 0
         fi
     done
-
-    candidate=$(find "$srv_dir" -maxdepth 1 -name '*.jar' ! -name '*installer*' 2>/dev/null | sort | head -n 1)
-    if [ -n "$candidate" ]; then
-        if [ ! -e "$srv_dir/server.jar" ] && mv "$candidate" "$srv_dir/server.jar" 2>/dev/null; then
-            printf '%s\n' "$srv_dir/server.jar"
-        else
-            printf '%s\n' "$candidate"
-        fi
-    fi
+    find "$dir" -maxdepth 1 -name '*.jar' ! -name '*installer*' -printf '%f\n' | sort | head -n 1
 }
 
-_open_srv_download_fabric_jar() {
-    local srv_dir="$1" mc_version="$2" meta_file="$1/server.meta.json"
-    local cfg_file="lib/server/servers_config.json"
-    local loader_ver installer_ver url tmp_jar
-
-    loader_ver=""
-    installer_ver="2.0.1"
-    if [ -f "$meta_file" ] && command -v jq >/dev/null 2>&1; then
-        loader_ver=$(jq -r '.loader // empty' "$meta_file" 2>/dev/null)
-    fi
-    if [ -z "$loader_ver" ] && [ -f "$cfg_file" ] && command -v jq >/dev/null 2>&1; then
-        loader_ver=$(jq -r '.fabric.loader // empty' "$cfg_file" 2>/dev/null)
-    fi
-    [ -z "$loader_ver" ] && loader_ver="0.20.1"
-
-    if [ -z "$mc_version" ] || [ "$mc_version" = "unknown" ]; then
-        echo "${C_ERR}Cannot auto-download Fabric jar: Minecraft version is unknown.${C_OFF}"
-        return 1
-    fi
-
-    url="https://meta.fabricmc.net/v2/versions/loader/${mc_version}/${loader_ver}/${installer_ver}/server/jar"
-    tmp_jar="$srv_dir/.server.jar.tmp"
-
-    echo "Downloading Fabric server launcher (${mc_version}, loader ${loader_ver})..."
-    if ! curl -fsSL --proto '=https' --retry 2 --connect-timeout 10 -A "minecraft-server-manager/1.0" -o "$tmp_jar" "$url"; then
-        rm -f "$tmp_jar"
-        echo "${C_ERR}Failed to download Fabric server jar from $url.${C_OFF}"
-        return 1
-    fi
-    mv -f "$tmp_jar" "$srv_dir/server.jar" || { rm -f "$tmp_jar"; return 1; }
-    printf '%s\n' "$srv_dir/server.jar"
+_open_srv_new_session() {
+    local base session
+    local -i n=2
+    base="msm_$(printf '%s' "$1" | tr -cs 'A-Za-z0-9_-' '_')"
+    session="$base"
+    while tmux has-session -t "=$session" 2>/dev/null; do
+        session="${base}_$(( n++ ))"
+    done
+    printf '%s' "$session"
 }
 
+_open_srv_send() {
+    tmux send-keys -t "=$SRV_SESSION:" -l "$1" && tmux send-keys -t "=$SRV_SESSION:" Enter
+}
+
+_open_srv_write_runner() {
+    cat > "$1/.msm-run.sh" <<'RUNNER'
+#!/usr/bin/env bash
+cd -- "$(dirname -- "$0")" || exit 1
+ram_mb="$1"
+jar="$2"
+log="logs/msm.log"
+trap 'rm -f .msm.running' EXIT
+trap : INT
+
+printf '\n=== %s: started with %s MB ===\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$ram_mb" >> "$log"
+if [ -f run.sh ]; then
+    JDK_JAVA_OPTIONS="-Xms${ram_mb}M -Xmx${ram_mb}M ${JDK_JAVA_OPTIONS:-}" bash run.sh nogui 2>&1 | tee -ai "$log"
+else
+    java -Xms"${ram_mb}M" -Xmx"${ram_mb}M" -jar "$jar" nogui 2>&1 | tee -ai "$log"
+fi
+status=${PIPESTATUS[0]}
+rm -f .msm.running
+
+case "$status" in
+    0|130|143)
+        printf '=== %s: stopped ===\n' "$(date '+%Y-%m-%d %H:%M:%S')" >> "$log"
+        ;;
+    *)
+        printf '=== %s: crashed (exit code %s) ===\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$status" | tee -a "$log"
+        read -r -p "Press Enter to close this session..." _
+        ;;
+esac
+RUNNER
+}
+
+_open_srv_wait_ready() {
+    local dir="$1" log="$1/logs/msm.log"
+    local -i i offset="$2"
+    for (( i = 0; i < 300; i++ )); do
+        tail -c +"$(( offset + 1 ))" "$log" 2>/dev/null | grep -qE 'Done \([0-9.,]+m?s\)' && return 0
+        servers_refresh_state "$dir"
+        [ "$SRV_STATE" = running ] || return 1
+        sleep 1
+    done
+    return 2
+}
 
 _open_srv_start() {
-    local srv_dir="$1" srv_name="$2" ram_mb="$3"
-    local srv_type="${4:-fabric}" srv_version="${5:-}"
-    local jar="" session cmd
+    local dir="$1" name="$2" type="$3" version="$4" port="$5"
+    local jar="" session cmd ram rc missing
+    local -i offset
 
-    if ! command -v tmux >/dev/null 2>&1; then
-        echo "${C_ERR}tmux is not installed. Install it before starting servers.${C_OFF}"
-        return 1
-    fi
-
-    if tmux has-session -t "$(_open_srv_session_name "$srv_name")" 2>/dev/null; then
-        _open_srv_attach "$srv_name"
-        return $?
-    fi
-
-    if ! command -v java >/dev/null 2>&1; then
-        echo "${C_ERR}Java is not installed or not in PATH.${C_OFF}"
-        return 1
-    fi
-
-    if [ -f "$srv_dir/eula.txt" ] && ! grep -qE '^eula=true\s*$' "$srv_dir/eula.txt"; then
-        echo "${C_ERR}eula.txt is not set to true in $srv_dir.${C_OFF}"
-        nav_confirm_yn "Accept EULA now?" || return 1
-        printf 'eula=true\n' > "$srv_dir/eula.txt"
-    fi
-
-    mkdir -p "$srv_dir/logs"
-    session=$(_open_srv_session_name "$srv_name")
-
-    if [ ! -x "$srv_dir/run.sh" ]; then
-        jar=$(_open_srv_find_jar "$srv_dir")
-
-        if [ -z "$jar" ] && [ "${srv_type,,}" = "fabric" ]; then
-            if nav_confirm_yn "No server.jar found. Download Fabric server launcher now?"; then
-                jar=$(_open_srv_download_fabric_jar "$srv_dir" "$srv_version") || return 1
-            fi
-        fi
-
-        if [ -z "$jar" ]; then
-            echo "${C_ERR}No server .jar (or executable run.sh) found in $srv_dir.${C_OFF}"
+    for missing in tmux java; do
+        if ! command -v "$missing" >/dev/null 2>&1; then
+            ui_err "$missing is not installed. Install it before starting servers."
             return 1
         fi
+    done
 
-        if [ -n "$jar" ]; then
-            jar=$(realpath -e -- "$jar") || {
-                echo "${C_ERR}Could not resolve server JAR: $jar${C_OFF}"
-                return 1
-            }
+    servers_refresh_state "$dir"
+    if [ "$SRV_STATE" = running ]; then
+        ui_info "'$name' is already running."
+        return 0
+    fi
+    [ "$SRV_STATE" = crashed ] && tmux kill-session -t "=$SRV_SESSION" 2>/dev/null
+
+    if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+        ui_err "Port $port is already in use. Stop the other server or change the port in Properties."
+        return 1
+    fi
+
+    if ! grep -qE '^eula=true[[:space:]]*$' "$dir/eula.txt" 2>/dev/null; then
+        ui_info "Minecraft EULA: https://aka.ms/MinecraftEULA"
+        nav_confirm_yn "Do you accept the EULA?" n || { ui_err "A server cannot start without accepting the EULA."; return 1; }
+        echo "eula=true" > "$dir/eula.txt"
+    fi
+
+    if [ ! -f "$dir/run.sh" ]; then
+        jar=$(_open_srv_find_jar "$dir")
+        if [ -z "$jar" ]; then
+            ui_spin "Downloading the $type $version server" install_server_files "$dir" "$type" "$version" || return 1
+            jar=$(_open_srv_find_jar "$dir")
+        fi
+        if [ -z "$jar" ] && [ ! -f "$dir/run.sh" ]; then
+            ui_err "There is no server jar or run.sh in $dir."
+            return 1
         fi
     fi
 
-    cat > "$srv_dir/.msm-run.sh" <<'RUNNER'
-#!/usr/bin/env bash
+    mkdir -p "$dir/logs" && _open_srv_write_runner "$dir" || return 1
+    ram=$(_open_srv_ram "$dir")
+    offset=$(stat -c %s "$dir/logs/msm.log" 2>/dev/null)
+    session=$(_open_srv_new_session "$name")
+    printf -v cmd 'exec bash .msm-run.sh %q %q' "$ram" "$jar"
 
-cd -- "$(dirname -- "$0")" || exit 1
-
-ram_mb="${1:-4096}"
-jar="${2:-}"
-log_file="logs/msm.log"
-
-mkdir -p logs
-
-{
-    echo ""
-    echo "=================================================="
-    echo "Server session started: $(date '+%Y-%m-%d %H:%M:%S')"
-    echo "RAM: ${ram_mb} MB"
-    echo "=================================================="
-} >> "$log_file"
-
-echo "Starting Minecraft server..."
-echo "Output is being recorded in logs/msm.log."
-echo ""
-
-running_file=".msm.running"
-touch "$running_file"
-
-if [ -x "./run.sh" ]; then
-    ./run.sh 2>&1 | tee -a "$log_file"
-    server_status=${PIPESTATUS[0]}
-else
-    java -Xms"${ram_mb}"M -Xmx"${ram_mb}"M -jar "$jar" nogui 2>&1 | tee -a "$log_file"
-    server_status=${PIPESTATUS[0]}
-fi
-
-rm -f "$running_file"
-
-echo "" | tee -a "$log_file"
-
-if (( server_status == 0 )); then
-    message="Server process exited normally."
-else
-    message="SERVER CRASHED OR EXITED WITH ERROR (code: $server_status)."
-fi
-
-echo "[$(date '+%Y-%m-%d %H:%M:%S')] $message" | tee -a "$log_file"
-
-echo ""
-echo "Server process has ended."
-echo "Exit code: $server_status"
-echo "The tmux session will remain open."
-echo ""
-
-read -r -p "Press Enter to close this session..." _
-
-exec bash -i
-RUNNER
-
-    if [ $? -ne 0 ]; then
-        echo "${C_ERR}Failed to create server launcher.${C_OFF}"
+    touch "$dir/.msm.running"
+    if ! tmux new-session -d -s "$session" -c "$dir" "$cmd"; then
+        rm -f "$dir/.msm.running"
+        ui_err "Could not create a tmux session."
         return 1
     fi
+    tmux set-option -t "=$session:" status-right-length 50 2>/dev/null
+    tmux set-option -t "=$session:" status-right " Ctrl+B then D: leave it running " 2>/dev/null
 
-    printf -v cmd 'bash .msm-run.sh %q %q' "$ram_mb" "$jar"
-
-    if ! tmux new-session -d -s "$session" -c "$srv_dir" "$cmd"; then
-        echo "${C_ERR}Failed to create tmux session.${C_OFF}"
-        return 1
-    fi
-
-    echo "${C_OK}Server session created. Attaching...${C_OFF}"
-
-    _open_srv_attach "$srv_name"
+    UI_SKIP=1 ui_spin "Starting $name" _open_srv_wait_ready "$dir" "$offset"
+    rc=$?
+    case $rc in
+        0) ui_info "Players can join on port $port." ;;
+        1) ui_err "'$name' stopped while starting. The last lines of its log:"
+           tail -n 12 "$dir/logs/msm.log" | _open_srv_clean_log ;;
+        *) ui_info "'$name' is still starting in the background."; rc=0 ;;
+    esac
+    return $rc
 }
-
 
 _open_srv_attach() {
-    local srv_name="$1"
-    local session
-
-    session=$(_open_srv_session_name "$srv_name")
-
-    if ! command -v tmux >/dev/null 2>&1; then
-        echo "${C_ERR}tmux is not installed.${C_OFF}"
+    servers_refresh_state "$1"
+    if [ -z "$SRV_SESSION" ]; then
+        ui_err "The server has no open console."
         return 1
     fi
-
-    if ! tmux has-session -t "$session" 2>/dev/null; then
-        echo "${C_ERR}No tmux session exists for $srv_name.${C_OFF}"
-        return 1
-    fi
-
-    tmux attach-session -t "$session"
-}
-
-_open_srv_view_log() {
-    local srv_dir="$1"
-    local log_file="$srv_dir/logs/msm.log"
-
-    clear
-    display_sub_title "Server Custom Log"
-
-    if [ ! -f "$log_file" ]; then
-        echo "${C_ERR}No custom log exists yet.${C_OFF}"
+    if [ -n "${TMUX:-}" ]; then
+        tmux switch-client -t "=$SRV_SESSION"
     else
-        echo "File: $log_file"
-        echo "---------------------------------------------"
-        tail -n 100 "$log_file"
-        echo "---------------------------------------------"
+        tmux attach-session -t "=$SRV_SESSION"
     fi
-
-    read -r -p "Press Enter to return..." _
+    printf '\e[?25l'
 }
 
-
-
-
+_open_srv_wait_stopped() {
+    local -i i
+    for (( i = 0; i < 120; i++ )); do
+        servers_refresh_state "$1"
+        [ "$SRV_STATE" != running ] && return 0
+        sleep 0.5
+    done
+    return 1
+}
 
 _open_srv_stop() {
-    local srv_dir="$1" srv_name="$2"
-    local session running_file pid_file pid elapsed
-
-    session=$(_open_srv_session_name "$srv_name")
-
-    if command -v tmux >/dev/null 2>&1 &&
-        tmux has-session -t "$session" 2>/dev/null; then
-
-        running_file="$srv_dir/.msm.running"
-
-        if [ ! -f "$running_file" ]; then
-            tmux kill-session -t "$session" 2>/dev/null
-            echo "${C_OK}Closed inactive tmux session '$session'.${C_OFF}"
-            return 0
-        fi
-
-        tmux send-keys -t "$session" "stop" Enter 2>/dev/null || return 1
-
-        echo "${C_KEY}Waiting for Minecraft to stop...${C_OFF}"
-
-        for ((elapsed = 0; elapsed < 60; elapsed++)); do
-            [ ! -f "$running_file" ] && break
-            sleep 1
-        done
-
-        if [ -f "$running_file" ]; then
-            echo "${C_ERR}Server did not stop within 60 seconds. Tmux session left open.${C_OFF}"
-            return 1
-        fi
-
-        tmux kill-session -t "$session" 2>/dev/null
-        echo "${C_OK}$srv_name stopped and tmux session closed.${C_OFF}"
-        return 0
-    fi
-
-    if command -v screen >/dev/null 2>&1 &&
-        screen -ls 2>/dev/null | grep -q "[[:space:]]${session}[[:space:]]"; then
-        screen -S "$session" -X stuff "stop$(printf '\r')"
-        echo "${C_OK}Sent stop command to screen session '$session'.${C_OFF}"
-        return 0
-    fi
-
-    pid_file=$(_open_srv_pid_file "$srv_dir")
-    if [ -f "$pid_file" ]; then
-        pid=$(< "$pid_file")
-
-        if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
-            kill "$pid" 2>/dev/null
-            rm -f "$pid_file"
-            echo "${C_OK}Stopped process $pid.${C_OFF}"
-            return 0
-        fi
-
-        rm -f "$pid_file"
-    fi
-
-    echo "${C_KEY}$srv_name is not running.${C_OFF}"
+    local dir="$1" name="$2"
+    servers_refresh_state "$dir"
+    case "$SRV_STATE" in
+        stopped) ui_info "'$name' is not running."; return 0 ;;
+        running)
+            _open_srv_send stop || return 1
+            if ! ui_spin "Stopping $name" _open_srv_wait_stopped "$dir"; then
+                ui_err "'$name' did not stop within 60 seconds."
+                nav_confirm_yn "Force it to close? Unsaved progress can be lost." n || return 1
+            fi
+            servers_refresh_state "$dir"
+            ;;
+    esac
+    [ -n "$SRV_SESSION" ] && tmux kill-session -t "=$SRV_SESSION" 2>/dev/null
     return 0
 }
 
-
+servers_stop_all() {
+    local i failed=0
+    local -a running=()
+    servers_discover
+    servers_load_sessions
+    for i in "${!SRV_DIRS[@]}"; do
+        servers_state "${SRV_DIRS[i]}"
+        [ "$SRV_STATE" = stopped ] && continue
+        [ "$SRV_STATE" = running ] && _open_srv_send stop
+        running+=("$i")
+    done
+    if (( ${#running[@]} == 0 )); then
+        ui_info "No server is running."
+        return 0
+    fi
+    for i in "${running[@]}"; do
+        if ui_spin "Stopping ${SRV_NAMES[i]}" _open_srv_wait_stopped "${SRV_DIRS[i]}"; then
+            servers_refresh_state "${SRV_DIRS[i]}"
+            [ -n "$SRV_SESSION" ] && tmux kill-session -t "=$SRV_SESSION" 2>/dev/null
+        else
+            ui_err "'${SRV_NAMES[i]}' did not stop within 60 seconds and was left open."
+            failed=1
+        fi
+    done
+    return $failed
+}
 
 stop_all_servers() {
-    local stopped=0
-    local session pid_file pid srv_dir root type_dir entry_dir name
-
-    clear
-    display_sub_title "Stop All Servers"
-
-    if command -v tmux >/dev/null 2>&1; then
-        while IFS= read -r session; do
-            [ -z "$session" ] && continue
-
-            srv_dir=$(tmux display-message -p -t "$session" '#{pane_current_path}' 2>/dev/null)
-            running_file="$srv_dir/.msm.running"
-
-            if [ -z "$srv_dir" ]; then
-                echo "${C_ERR}Cannot determine directory for '$session'.${C_OFF}"
-                continue
-            fi
-
-            if [ ! -f "$running_file" ]; then
-                tmux kill-session -t "$session" 2>/dev/null
-                echo "${C_OK}Closed inactive tmux session '$session'.${C_OFF}"
-                stopped=$((stopped + 1))
-                continue
-            fi
-
-            tmux send-keys -t "$session" "stop" Enter 2>/dev/null || continue
-
-            echo "${C_KEY}Waiting for '$session' to stop...${C_OFF}"
-
-            for ((elapsed = 0; elapsed < 60; elapsed++)); do
-                [ ! -f "$running_file" ] && break
-                sleep 1
-            done
-
-            if [ -f "$running_file" ]; then
-                echo "${C_ERR}'$session' did not stop within 60 seconds. Session left open.${C_OFF}"
-                continue
-            fi
-
-            tmux kill-session -t "$session" 2>/dev/null
-
-            echo "${C_OK}Stopped '$session' and closed its tmux session.${C_OFF}"
-            stopped=$((stopped + 1))
-
-        done < <(tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -E '^msm_' || true)
-    fi
-
-    if command -v screen >/dev/null 2>&1; then
-        while IFS= read -r session; do
-            [ -z "$session" ] && continue
-            screen -S "$session" -X stuff "stop$(printf '\r')" 2>/dev/null || true
-            echo "${C_OK}Sent 'stop' to screen session '$session'.${C_OFF}"
-            stopped=$((stopped + 1))
-        done < <(screen -ls 2>/dev/null | awk '/\tmsm_/{split($1, a, "."); print a[1]}' | sort -u || true)
-    fi
-
-    if declare -F servers_discover >/dev/null 2>&1; then
-        servers_discover
-        for srv_dir in "${SRV_DIRS[@]:-}"; do
-            [ -n "$srv_dir" ] || continue
-            pid_file=$(_open_srv_pid_file "$srv_dir")
-            if [ -f "$pid_file" ]; then
-                pid=$(< "$pid_file")
-                if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
-                    kill "$pid" 2>/dev/null && rm -f "$pid_file"
-                    echo "${C_OK}Stopped PID $pid (${srv_dir}).${C_OFF}"
-                    stopped=$((stopped + 1))
-                else
-                    rm -f "$pid_file"
-                fi
-            fi
-        done
-    fi
-
-    if declare -F servers_resolve_root >/dev/null 2>&1; then
-        root=$(servers_resolve_root)
-        if [ -d "$root/servers" ]; then
-            for type_dir in "$root/servers"/*; do
-                [ -d "$type_dir" ] || continue
-                for entry_dir in "$type_dir"/*; do
-                    [ -d "$entry_dir" ] || continue
-                    pid_file=$(_open_srv_pid_file "$entry_dir")
-                    [ -f "$pid_file" ] || continue
-                    pid=$(< "$pid_file")
-                    name="${entry_dir##*/}"
-                    if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
-                        kill "$pid" 2>/dev/null && rm -f "$pid_file"
-                        echo "${C_OK}Stopped '$name' (PID $pid).${C_OFF}"
-                        stopped=$((stopped + 1))
-                    else
-                        rm -f "$pid_file"
-                    fi
-                done
-            done
-        fi
-    fi
-
-    if (( stopped == 0 )); then
-        echo "${C_KEY}No running servers found.${C_OFF}"
-    fi
-
-    read -r -p "Press Enter to continue..." _ || return 0
-    clear
+    ui_clear
+    display_sub_title "Stop All"
+    echo ""
+    nav_confirm_yn "Stop every running server?" && servers_stop_all
+    ui_pause
 }
 
-_open_srv_send_cmd() {
-    local srv_name="$1" line
-    local session
-    session=$(_open_srv_session_name "$srv_name")
-
-    read -r -p "Console command (without leading /) : " line || return 0
-    [ -z "$line" ] && return 0
-
-    if command -v tmux >/dev/null 2>&1 && tmux has-session -t "$session" 2>/dev/null; then
-        tmux send-keys -t "$session" "$line" Enter
-        echo "${C_OK}Sent command.${C_OFF}"
-    elif command -v screen >/dev/null 2>&1 && screen -ls 2>/dev/null | grep -q "[[:space:]]${session}[[:space:]]"; then
-        screen -S "$session" -X stuff "$line$(printf '\r')"
-        echo "${C_OK}Sent command.${C_OFF}"
-    else
-        echo "${C_ERR}Interactive console requires a running tmux or screen session.${C_OFF}"
-    fi
-}
-
-_open_srv_edit_prop() {
-    local props_file="$1" key current_val val tmp_file choice
-    local -a common_keys=(
-        "motd"
-        "server-port"
-        "gamemode"
-        "difficulty"
-        "max-players"
-        "online-mode"
-        "enable-command-block"
-        "view-distance"
-        "simulation-distance"
-        "pvp"
-        "spawn-protection"
-        "white-list"
-    )
-
-    if [ ! -f "$props_file" ]; then
-        echo "${C_ERR}server.properties not found at $props_file.${C_OFF}"
+_open_srv_console_cmd() {
+    ui_ask "Command, without the /"
+    [ -z "$REPLY" ] && return 0
+    servers_refresh_state "$1"
+    if [ "$SRV_STATE" != running ]; then
+        ui_err "The server is not running."
         return 1
     fi
+    local log="$1/logs/msm.log" offset
+    offset=$(stat -c %s "$log" 2>/dev/null)
+    _open_srv_send "$REPLY" || return 1
+    sleep 0.6
+    tail -c +"$(( offset + 1 ))" "$log" | tail -n 15 | _open_srv_clean_log
+}
 
-    while true; do
-        clear
-        display_sub_title "Server Properties"
-        open_box
-        box_row "file" "$props_file"
-        close_box
-
-        local i=1 k v
-        for k in "${common_keys[@]}"; do
-            v=$(awk -F= -v target="$k" '$1 == target { sub(/^[^=]*=/, ""); print; exit }' "$props_file")
-            printf '  %s%2d.%s %-22s = %s%s%s\n' "$C_KEY" "$i" "$C_OFF" "$k" "$C_OK" "${v:-<unset>}" "$C_OFF"
-            ((i++))
-        done
-
-        echo ""
-        echo "  ${C_KEY}c${C_OFF}) custom key   ${C_KEY}r${C_OFF}) raw view   ${C_KEY}q${C_OFF}) back"
-        read -r -p "Select property number or action : " choice || return 0
-        choice="${choice,,}"
-
-        case "$choice" in
-            ""|"q"|"back")
-                return 0
-                ;;
-            "r"|"raw")
-                clear
-                display_sub_title "Raw Properties"
-                grep -vE '^\s*(#|$)' "$props_file" | sed -n '1,40p'
-                read -r -p "Press Enter to return..." _ || return 0
-                continue
-                ;;
-            "c"|"custom")
-                read -r -p "Property key : " key || return 0
-                ;;
-            *)
-                if [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#common_keys[@]} )); then
-                    key="${common_keys[$((choice - 1))]}"
-                else
-                    echo "${C_ERR}Invalid selection.${C_OFF}"
-                    sleep 1
-                    continue
-                fi
-                ;;
+_open_srv_clean_log() {
+    local line
+    while IFS= read -r line || [ -n "$line" ]; do
+        ui_strip "$line"
+        line="${UI_PLAIN//[[:cntrl:]]/}"
+        line="${line:0:UI_COLS-4}"
+        case "$line" in
+            *ERROR*|*FATAL*|*Exception*|*crashed*) printf '  %s%s%s\n' "$C_ERR" "$line" "$C_OFF" ;;
+            *WARN*)                                printf '  %s%s%s\n' "$C_KEY" "$line" "$C_OFF" ;;
+            *)                                     printf '  %s\n' "$line" ;;
         esac
-
-        [[ "$key" =~ ^[A-Za-z0-9._-]+$ ]] || {
-            echo "${C_ERR}Invalid key.${C_OFF}"
-            sleep 1
-            continue
-        }
-
-        current_val=$(awk -F= -v target="$key" '$1 == target { sub(/^[^=]*=/, ""); print; exit }' "$props_file")
-        printf '  Current %s%s%s = %s\n' "$C_KEY" "$key" "$C_OFF" "${current_val:-<unset>}"
-        read -r -p "New value (blank to cancel) : " val || return 0
-        [ -z "$val" ] && continue
-
-        cp -f "$props_file" "${props_file}.bak" 2>/dev/null || true
-        tmp_file=$(mktemp) || return 1
-        awk -v k="$key" -v v="$val" '
-            BEGIN { updated = 0 }
-            $0 ~ ("^" k "=") { print k "=" v; updated = 1; next }
-            { print }
-            END { if (!updated) print k "=" v }
-        ' "$props_file" > "$tmp_file" && mv "$tmp_file" "$props_file"
-        echo "${C_OK}Updated $key -> $val (backup: server.properties.bak).${C_OFF}"
-        read -r -p "Press Enter to continue..." _ || return 0
     done
 }
 
-
-open_server_menu() {
-    local srv_name srv_type srv_version srv_port srv_dir ram_mb meta_file action status_label
-
-    clear
-    display_sub_title "Open Server"
-
-    if ! declare -F servers_select >/dev/null 2>&1; then
-        echo "${C_ERR}servers_select is not loaded. Source lib/servers.sh in lib/init.sh.${C_OFF}"
-        return 1
+_open_srv_logs() {
+    local dir="$1" name="$2" log="$1/logs/msm.log" frame first=1 key
+    [ -f "$log" ] || log="$dir/logs/latest.log"
+    if [ ! -f "$log" ]; then
+        ui_info "There are no logs yet."
+        return 0
     fi
+    while true; do
+        ui_size
+        frame="$(printf '%s%s, live log%s' "$C_TITLE" "$name" "$C_OFF")"$'\n\n'
+        frame+="$(tail -n $(( UI_LINES - 5 )) "$log" | _open_srv_clean_log)"$'\n\n'"$(nav_hint Esc back)"
+        ui_paint "$frame" "$first"
+        first=""
+        key=$(nav_read_key 0.25 1)
+        [[ "$key" == ESC || "$key" == ENTER ]] && return 0
+    done
+}
 
-    servers_select || { clear; return 0; }
+_open_srv_set_prop() {
+    local file="$1" key="$2" value="$3" new
+    new=$(PROP_KEY="$key" PROP_VALUE="$value" awk '
+        { sub(/\r$/, "") }
+        index($0, ENVIRON["PROP_KEY"] "=") == 1 { print ENVIRON["PROP_KEY"] "=" ENVIRON["PROP_VALUE"]; done = 1; next }
+        { print }
+        END { if (!done) print ENVIRON["PROP_KEY"] "=" ENVIRON["PROP_VALUE"] }' "$file") || return 1
+    cp -f "$file" "$file.bak" || return 1
+    printf '%s\n' "$new" > "$file"
+}
 
-    srv_name="$SRV_SEL_NAME"
-    srv_type="$SRV_SEL_TYPE"
-    srv_version="$SRV_SEL_VERSION"
-    srv_port="$SRV_SEL_PORT"
-    srv_dir="$SRV_SEL_DIR"
-    ram_mb="4096"
+_open_srv_properties() {
+    local file="$1/server.properties" name="$2" key value i note=""
+    local -a keys values labels options
+    local -a common=(motd server-port gamemode difficulty max-players online-mode white-list pvp
+        view-distance simulation-distance spawn-protection enable-command-block)
+    local -i start=0
 
-    meta_file="$srv_dir/server.meta.json"
-
-    if [ -f "$meta_file" ] && command -v jq >/dev/null 2>&1; then
-        ram_mb=$(jq -r '.ram_mb // 4096' "$meta_file" 2>/dev/null)
+    if [ ! -f "$file" ]; then
+        ui_info "There is no server.properties yet, start the server once to generate it."
+        ui_pause
+        return 0
     fi
 
     while true; do
-        clear
-        display_sub_title "$srv_name"
+        keys=("${common[@]}") values=() labels=()
+        while IFS= read -r key; do
+            [[ " ${common[*]} " == *" $key "* ]] || keys+=("$key")
+        done < <(sed -nE 's/^([A-Za-z0-9._-]+)=.*/\1/p' "$file")
+        for i in "${!keys[@]}"; do
+            values+=("$(_servers_read_prop "$file" "${keys[i]}")")
+            labels+=("${keys[i]} — ${values[i]:-(not set)}")
+        done
 
-        if _open_srv_is_running "$srv_dir" "$srv_name"; then
-            status_label="${C_OK}RUNNING${C_OFF}"
-        else
-            status_label="${C_ERR}STOPPED${C_OFF}"
-        fi
+        NAV_START_INDEX=$start nav_pick_list "$(display_sub_title "Properties")
+  $name, restart the server to apply changes $note" 20 -- "${labels[@]}" || return 0
+        start=$NAV_PICK_INDEX
+        key="${keys[start]}" value="${values[start]}" note=""
 
-        open_box
-        box_row "status" "$status_label"
-        box_row "type/ver" "$srv_type $srv_version (RAM ${ram_mb}M, :$srv_port)"
-        box_row "path" "$srv_dir"
-        close_box
-
-        local -a menu_actions=(
-            "start"
-            "stop"
-            "restart"
-        )
-
-        if command -v tmux >/dev/null 2>&1 &&
-            tmux has-session -t "$(_open_srv_session_name "$srv_name")" 2>/dev/null; then
-            menu_actions+=("attach")
-        fi
-
-        menu_actions+=(
-            "console cmd"
-            "tail logs"
-            "custom log"
-            "edit prop"
-            "mods"
-            "refresh"
-            "back"
-        )
-
-        local header
-        header=$(printf '%s\n' \
-            "$(display_sub_title "$srv_name")" \
-            "status: $status_label | $srv_type $srv_version (RAM ${ram_mb}M, :$srv_port) | $srv_dir")
-
-        if ! nav_pick_list "$header" "${#menu_actions[@]}" -- "${menu_actions[@]}"; then
-            clear
-            return 0
-        fi
-
-        action="${menu_actions[$NAV_PICK_INDEX]}"
-
-        case "$action" in
-            "start")
-                _open_srv_start "$srv_dir" "$srv_name" "$ram_mb" "$srv_type" "$srv_version"
-                ;;
-            "stop")
-                _open_srv_stop "$srv_dir" "$srv_name"
-                ;;
-            "restart")
-                _open_srv_stop "$srv_dir" "$srv_name"
-                sleep 2
-                _open_srv_start "$srv_dir" "$srv_name" "$ram_mb" "$srv_type" "$srv_version"
-                ;;
-            "attach")
-                _open_srv_attach "$srv_name"
-                ;;
-            "console cmd")
-                _open_srv_send_cmd "$srv_name"
-                ;;
-            "tail logs")
-                if [ -f "$srv_dir/logs/latest.log" ]; then
-                    tail -n 30 "$srv_dir/logs/latest.log"
-                else
-                    echo "${C_ERR}No logs/latest.log found yet.${C_OFF}"
-                fi
-                ;;
-            "custom log")
-                _open_srv_view_log "$srv_dir"
-                ;;
-            "edit prop")
-                _open_srv_edit_prop "$srv_dir/server.properties"
-                ;;
-            "mods")
-                if [ "$srv_type" != "fabric" ] && [ "$srv_type" != "forge" ]; then
-                    echo "${C_ERR}$srv_type servers do not support mods.${C_OFF}"
-                else
-                    clear
-                    display_sub_title "Mods"
-
-                    if declare -F mods_list_formatted >/dev/null 2>&1; then
-                        mods_list_formatted "$srv_dir"
-                        echo ""
-                    fi
-
-                    if declare -F install_mods >/dev/null 2>&1 &&
-                        nav_confirm_yn "Search & install a mod from Modrinth?"; then
-                        install_mods "$srv_dir" "$srv_type" "$srv_version" "$srv_name" "$srv_port"
-                    fi
-                fi
-                ;;
-            "refresh")
-                continue
-                ;;
-            "back")
-                clear
-                return 0
-                ;;
+        options=()
+        case "$key" in
+            gamemode)   options=(survival creative adventure spectator) ;;
+            difficulty) options=(peaceful easy normal hard) ;;
+            online-mode|white-list|pvp|enable-command-block) [ -z "$value" ] && options=(true false) ;;
         esac
+        if [ "$value" = true ]; then
+            value=false
+        elif [ "$value" = false ]; then
+            value=true
+        elif (( ${#options[@]} )); then
+            nav_pick_list "$(display_sub_title "Properties")
+  $key" -- "${options[@]}" || continue
+            value="$NAV_PICK_VALUE"
+        else
+            echo ""
+            ui_info "$key is now: ${value:-(not set)}"
+            ui_ask "New value (blank to cancel)"
+            [ -z "$REPLY" ] && continue
+            value="$REPLY"
+            if [ "$key" = server-port ] && ! _open_srv_valid_port "$value"; then
+                note="${C_ERR}! The port must be between 1024 and 65535.${C_OFF}"
+                continue
+            fi
+        fi
+        if _open_srv_set_prop "$file" "$key" "$value"; then
+            note="${C_OK}√ $key = $value${C_OFF}"
+        else
+            note="${C_ERR}! Could not save $key.${C_OFF}"
+        fi
+    done
+}
 
-        read -r -p "Press Enter to continue..." _ || return 0
+_open_srv_header() {
+    local label
+    servers_refresh_state "$dir"
+    [ "$SRV_STATE" = "$shown_state" ] || return 1
+    case "$SRV_STATE" in
+        running) label="${C_OK}$(servers_pulse) RUNNING${C_OFF}" ;;
+        crashed) label="${C_ERR}! CRASHED${C_OFF}" ;;
+        *)       label="○ stopped" ;;
+    esac
+    display_sub_title "$name"
+    open_box
+    box_row "status" "$label"
+    box_row "server" "$type $version"
+    box_row "port" "$port"
+    box_row "memory" "$ram MB"
+    box_row "folder" "$dir"
+    close_box
+}
+
+_open_srv_manage() {
+    local dir="$1" name="$2" type="$3" version="$4" port="$5"
+    local shown_state ram action
+    local -a actions
+
+    while true; do
+        servers_refresh_state "$dir"
+        shown_state="$SRV_STATE"
+        ram=$(_open_srv_ram "$dir")
+        port=$(_servers_read_prop "$dir/server.properties" server-port)
+        port="${port:-$5}"
+
+        case "$shown_state" in
+            running) actions=("Console — watch and type in the live console" "Command — send one command" "Stop" "Restart") ;;
+            crashed) actions=("Logs — see what went wrong" "Start" "Console — open the closed session") ;;
+            *)       actions=("Start") ;;
+        esac
+        [ "$shown_state" != crashed ] && actions+=("Logs — follow the server log")
+        [[ "$type" =~ ^(fabric|forge)$ ]] && actions+=("Mods — search, install and toggle mods")
+        actions+=("Properties — edit server.properties" "Memory — change how much the server can use"
+            "Backup — save a copy of the whole server" "Back")
+
+        NAV_LIVE=_open_srv_header nav_pick_list "" 12 -- "${actions[@]}"
+        case $? in
+            1) return 0 ;;
+            2) continue ;;
+        esac
+        action="${NAV_PICK_VALUE%% — *}"
+        echo ""
+        case "$action" in
+            Start)      _open_srv_start "$dir" "$name" "$type" "$version" "$port"; ui_pause ;;
+            Stop)       _open_srv_stop "$dir" "$name"; ui_pause ;;
+            Restart)    _open_srv_stop "$dir" "$name" && _open_srv_start "$dir" "$name" "$type" "$version" "$port"; ui_pause ;;
+            Console)    _open_srv_attach "$dir" || ui_pause ;;
+            Command)    _open_srv_console_cmd "$dir"; ui_pause ;;
+            Logs)       _open_srv_logs "$dir" "$name" ;;
+            Mods)       install_mods "$dir" "$type" "$version" "$name" "$port" ;;
+            Properties) _open_srv_properties "$dir" "$name" ;;
+            Memory)
+                if _open_srv_pick_ram "$(display_sub_title "Memory")
+  $name now uses $ram MB, a change applies on the next start"; then
+                    _open_srv_set_ram "$dir" "$RAM_PICK" || { ui_err "Could not save the memory setting."; ui_pause; }
+                fi
+                ;;
+            Backup)     backup_run "$dir" "$type"; ui_pause ;;
+            Back)       return 0 ;;
+        esac
+    done
+}
+
+open_server_menu() {
+    while servers_select "Servers"; do
+        _open_srv_manage "$SRV_SEL_DIR" "$SRV_SEL_NAME" "$SRV_SEL_TYPE" "$SRV_SEL_VERSION" "$SRV_SEL_PORT"
     done
 }

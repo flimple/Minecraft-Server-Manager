@@ -10,9 +10,11 @@ I plan to include multi server management, multi server hosting, server version 
 
 ### Current State
 
-- Menu navigation and options work.
-- Mods can be searched and installed from Modrinth, for Fabric and Forge servers.
-- Creating, opening, deleting and stopping servers from the menu is not implemented yet.
+- Create Fabric, Forge and vanilla servers. The server files are downloaded for you.
+- Start, stop, restart and watch several servers, each in its own `tmux` session.
+- Edit `server.properties` and the memory of a server.
+- Back up and restore servers, even while they run.
+- Search, install, enable and disable mods from Modrinth, for Fabric and Forge servers.
 
 ### Work Plan
 
@@ -33,28 +35,46 @@ cd Minecraft-Server-Manager
 ./setup.sh
 ```
 
-Then follow the prompted instructions. The setup installs the other dependencies (`figlet` and `curl`).
+Then follow the prompted instructions. The setup installs what is missing: `curl`, `jq`, `tmux`, `figlet` and Java. Recent Minecraft versions need a recent Java (26.x needs Java 25).
 
 ## Usage
 
-Start the app from the `src` folder:
-
 ```bash
-cd src
-./serv.sh
+./src/serv.sh
 ```
 
-Navigate by typing the name of a command, for example `servers`, not its number.
+Move with the arrow keys or W/S, select with Enter or a number, and go back with Esc or Q.
 
-### Installing mods
+In a server console, press `Ctrl+B` then `D` to leave it running and return to the menu. Servers also keep running when you close the app.
 
-1. Type `servers`, then `mods`.
-2. Enter the folder of an existing server, its mod loader (`fabric` or `forge`) and its Minecraft version.
-3. Search for a mod, enter its number and confirm.
-4. Restart the server.
+Animations and descriptions can be turned off in Options. Set `NO_COLOR=1` to turn off colors.
+
+### Without the menu
+
+```bash
+./src/serv.sh list
+./src/serv.sh start survival
+./src/serv.sh stop survival
+./src/serv.sh backup survival
+./src/serv.sh stop-all
+```
+
+Use `type/name`, for example `fabric/survival`, when two servers share a name.
+
+### Mods
+
+Pick Mods in the main menu or in a server. `/` searches, Enter installs, and Tab shows the installed mods, where Enter turns a mod on or off. Restart the server to apply changes.
 
 Required dependencies are installed too. If an older version of a mod is replaced, its file is kept in the `mods` folder as `.jar.disabled`.
 
+### Backups
+
+Backups are kept in the `backups` folder, next to `servers`. Restoring one first backs up the current files. Backups of a deleted server can still be restored. Old backups are not removed automatically.
+
 ## Tests
 
-Run `bash tests/mods_test.sh` from the root of the repo. It works offline.
+They work offline and need `tmux` and `jq`. Run from the root of the repo:
+
+```bash
+for t in tests/*_test.sh; do bash "$t" & done; wait
+```

@@ -1,302 +1,216 @@
 #!/bin/bash
 
+declare -r SERVERS_DAT="data/servers.dat"
+declare -r SERVERS_CONFIG="lib/server/servers_config.json"
+
+SRV_NAMES=() SRV_TYPES=() SRV_VERSIONS=() SRV_PORTS=() SRV_DIRS=()
+SRV_ROOT="" SRV_STATE="" SRV_SESSION=""
+declare -A SRV_SESSIONS=()
+
 servers_resolve_root() {
-    local configured_root=""
-
-    if [ -f "data/config.json" ]; then
-        configured_root=$(jq -r '.servers_root // empty' "data/config.json" 2>/dev/null)
-    fi
-
-    if [ -n "$configured_root" ] && [ -d "${configured_root%/}/servers" ]; then
-        printf '%s\n' "${configured_root%/}"
-    elif [ -d "../env/servers" ]; then
-        printf '%s\n' "../env"
-    elif [ -d "env/servers" ]; then
-        printf '%s\n' "env"
-    elif [ -d "servers" ]; then
-        printf '%s\n' "."
-    else
-        printf '%s\n' "../env"
-    fi
+    local root
+    root=$(jq -r '.servers_root // empty' data/config.json 2>/dev/null)
+    realpath -m -- "${root:-../env}"
 }
 
-_servers_abs_path() {
-    local p="$1"
-    if command -v realpath >/dev/null 2>&1; then
-        realpath -m "$p" 2>/dev/null && return 0
+_servers_read_prop() {
+    [ -f "$1" ] || return 0
+    awk -v key="$2" 'index($0, key "=") == 1 { sub(/\r$/, ""); print substr($0, length(key) + 2); exit }' "$1"
+}
+
+_servers_detect_version() {
+    local dir="$1" ver=""
+    if [ -d "$dir/versions" ]; then
+        ver=$(find "$dir/versions" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -n 1)
     fi
-    if [ -d "$p" ]; then
-        (cd "$p" && pwd)
-    else
-        printf '%s\n' "$p"
+    if [ -z "$ver" ] && [ -f "$dir/logs/latest.log" ]; then
+        ver=$(grep -m 1 -oE 'Starting minecraft server version [0-9]+(\.[0-9]+)+' "$dir/logs/latest.log" | awk '{ print $NF }')
     fi
+    if [ -z "$ver" ]; then
+        ver=$(find "$dir" -maxdepth 1 -name '*.jar' -printf '%f\n' | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1)
+    fi
+    printf '%s' "${ver:-unknown}"
 }
 
 servers_discover() {
-    local servers_dat="data/servers.dat"
-    local config_file="lib/server/servers_config.json"
-    local root type_dir entry_dir name stype ver port abs_dir meta_file
-    local -a known_types=()
-    local -A seen_paths=()
+    local name type ver port dir
+    local -a dirs=()
+    local -A seen=()
 
-    SRV_NAMES=()
-    SRV_TYPES=()
-    SRV_VERSIONS=()
-    SRV_PORTS=()
-    SRV_DIRS=()
-    SRV_EXISTS=()
+    SRV_NAMES=() SRV_TYPES=() SRV_VERSIONS=() SRV_PORTS=() SRV_DIRS=()
+    SRV_ROOT=$(servers_resolve_root)
 
-    root=$(servers_resolve_root)
+    for dir in "$SRV_ROOT"/servers/*/*/; do
+        [ -d "$dir" ] && dirs+=("${dir%/}")
+    done
+    if [ -f "$SERVERS_DAT" ]; then
+        while IFS=$'\t' read -r name type ver port dir; do
+            [ -n "$dir" ] && [ -d "$dir" ] && dirs+=("$(realpath -m -- "$dir")")
+        done < "$SERVERS_DAT"
+    fi
 
-    if [ -s "$servers_dat" ]; then
-        local kept_dat="" pruned=0
-        while IFS=$'\t' read -r name stype ver port entry_dir; do
-            [ -z "$entry_dir" ] && continue
-            if [ ! -d "$entry_dir" ]; then
-                pruned=1
-                continue
-            fi
-            kept_dat+="${name}"$'\t'"${stype}"$'\t'"${ver}"$'\t'"${port}"$'\t'"${entry_dir}"$'\n'
-            stype="${stype:-unknown}"
-            ver="${ver:-unknown}"
-            port="${port:-25565}"
-            name="${name:-${entry_dir##*/}}"
-            abs_dir=$(_servers_abs_path "$entry_dir")
+    for dir in "${dirs[@]}"; do
+        [ -n "${seen[$dir]:-}" ] && continue
+        seen["$dir"]=1
 
-            if [ -z "${seen_paths[$abs_dir]+x}" ]; then
-                seen_paths["$abs_dir"]=1
-                SRV_NAMES+=("$name")
-                SRV_TYPES+=("$stype")
-                SRV_VERSIONS+=("$ver")
-                SRV_PORTS+=("$port")
-                SRV_DIRS+=("$entry_dir")
-                SRV_EXISTS+=(1)
-            fi
-        done < "$servers_dat"
-
-        if (( pruned )); then
-            printf '%s' "$kept_dat" > "$servers_dat"
+        name="" type="" ver="" port=""
+        if [ -f "$dir/server.meta.json" ]; then
+            IFS='|' read -r name type ver port < <(jq -r \
+                '[.name, .type, .version, .port] | map(. // "" | tostring | gsub("[|[:cntrl:]]"; "")) | join("|")' \
+                "$dir/server.meta.json" 2>/dev/null)
         fi
+        type="${type:-$(basename "$(dirname "$dir")")}"
+        [ -z "$ver" ] || [ "$ver" = unknown ] && ver=$(_servers_detect_version "$dir")
+        local prop_port
+        prop_port=$(_servers_read_prop "$dir/server.properties" server-port)
+        [[ "$prop_port" =~ ^[0-9]+$ ]] && port="$prop_port"
+
+        SRV_NAMES+=("${name:-${dir##*/}}")
+        SRV_TYPES+=("${type,,}")
+        SRV_VERSIONS+=("$ver")
+        SRV_PORTS+=("${port:-25565}")
+        SRV_DIRS+=("$dir")
+    done
+}
+
+servers_load_sessions() {
+    local session path
+    SRV_SESSIONS=()
+    while IFS='|' read -r session path; do
+        [[ "$session" == msm_* && -n "$path" ]] && SRV_SESSIONS["$path"]="$session"
+    done < <(tmux list-sessions -F '#{session_name}|#{session_path}' 2>/dev/null)
+}
+
+servers_state() {
+    SRV_SESSION="${SRV_SESSIONS[$1]:-}"
+    if [ -z "$SRV_SESSION" ]; then
+        SRV_STATE=stopped
+    elif [ -f "$1/.msm.running" ]; then
+        SRV_STATE=running
+    else
+        SRV_STATE=crashed
     fi
+}
 
-    if [ -f "$config_file" ]; then
-        mapfile -t known_types < <(jq -r 'keys[]' "$config_file" 2>/dev/null)
+servers_refresh_state() {
+    servers_load_sessions
+    servers_state "$1"
+}
+
+servers_pulse() {
+    if (( animations && SECONDS % 2 )); then printf '○'; else printf '●'; fi
+}
+
+servers_describe() {
+    local -i i="$1"
+    local mark="○"
+    servers_state "${SRV_DIRS[i]}"
+    [ "$SRV_STATE" = running ] && mark="●"
+    printf '%s %-8s %s %s, port %s' "$mark" "$SRV_STATE" "${SRV_TYPES[i]}" "${SRV_VERSIONS[i]}" "${SRV_PORTS[i]}"
+}
+
+servers_print() {
+    local i
+    servers_discover
+    servers_load_sessions
+    for i in "${!SRV_DIRS[@]}"; do
+        printf '%s/%s\t%s\n' "${SRV_TYPES[i]}" "${SRV_NAMES[i]}" "$(servers_describe "$i")"
+    done
+}
+
+_servers_set_selection() {
+    SRV_SEL_NAME="${SRV_NAMES[$1]}"
+    SRV_SEL_TYPE="${SRV_TYPES[$1]}"
+    SRV_SEL_VERSION="${SRV_VERSIONS[$1]}"
+    SRV_SEL_PORT="${SRV_PORTS[$1]}"
+    SRV_SEL_DIR="${SRV_DIRS[$1]}"
+}
+
+servers_find() {
+    local i
+    local -a matches=()
+    servers_discover
+    for i in "${!SRV_DIRS[@]}"; do
+        if [ "$1" = "${SRV_NAMES[i]}" ] || [ "$1" = "${SRV_TYPES[i]}/${SRV_NAMES[i]}" ]; then
+            matches+=("$i")
+        fi
+    done
+    if (( ${#matches[@]} == 0 )); then
+        ui_err "No server is named '$1'. See: ./serv.sh list"
+        return 1
+    elif (( ${#matches[@]} > 1 )); then
+        ui_err "Several servers are named '$1'. Use type/name."
+        return 1
     fi
-    if [ -d "$root/servers" ]; then
-        for type_dir in "$root/servers"/*; do
-            [ -d "$type_dir" ] || continue
-            stype="${type_dir##*/}"
-            for entry_dir in "$type_dir"/*; do
-                [ -d "$entry_dir" ] || continue
-                abs_dir=$(_servers_abs_path "$entry_dir")
-                [ -n "${seen_paths[$abs_dir]+x}" ] && continue
-                seen_paths["$abs_dir"]=1
-
-                name="${entry_dir##*/}"
-                ver="unknown"
-                port="25565"
-                meta_file="$entry_dir/server.meta.json"
-
-                if [ -f "$meta_file" ] && command -v jq >/dev/null 2>&1; then
-                    name=$(jq -r --arg d "$name" '.name // $d' "$meta_file" 2>/dev/null)
-                    ver=$(jq -r '.version // "unknown"' "$meta_file" 2>/dev/null)
-                    port=$(jq -r '.port // 25565' "$meta_file" 2>/dev/null)
-                else
-                    if [ -f "$entry_dir/server.properties" ]; then
-                        port=$(awk -F= '/^server-port=/{print $2; exit}' "$entry_dir/server.properties")
-                        port="${port:-25565}"
-                    fi
-
-                    if [ -d "$entry_dir/versions" ]; then
-                        ver=$(find "$entry_dir/versions" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -n 1)
-                    fi
-
-                    if [ -z "$ver" ] || [ "$ver" = "unknown" ]; then
-                        if [ -f "$entry_dir/logs/latest.log" ]; then
-                            ver=$(grep -m 1 -oE 'Starting minecraft server version [0-9]+\.[0-9]+(\.[0-9]+)?' "$entry_dir/logs/latest.log" | awk '{print $NF}')
-                        fi
-                    fi
-
-                    local detected_jar="" detected_path="" target_jar="$entry_dir/server.jar"
-                    for candidate_jar in "$target_jar" "$entry_dir/fabric-server-launch.jar" "$entry_dir/run.jar"; do
-                        if [ -f "$candidate_jar" ]; then
-                            detected_path="$candidate_jar"
-                            detected_jar="${candidate_jar##*/}"
-                            break
-                        fi
-                    done
-                    if [ -z "$detected_path" ]; then
-                        detected_jar=$(find "$entry_dir" -maxdepth 1 -name '*.jar' ! -name '*installer*' -printf '%f\n' 2>/dev/null | sort | head -n 1)
-                        [ -n "$detected_jar" ] && detected_path="$entry_dir/$detected_jar"
-                    fi
-                    if [ -n "$detected_path" ] && [ "$detected_path" != "$target_jar" ] && [ ! -e "$target_jar" ]; then
-                        if mv "$detected_path" "$target_jar" 2>/dev/null; then
-                            detected_path="$target_jar"
-                            detected_jar="server.jar"
-                        fi
-                    fi
-                    if [ -n "$detected_jar" ] && { [ -z "$ver" ] || [ "$ver" = "unknown" ]; }; then
-                        ver=$(printf '%s\n' "$detected_jar" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1)
-                    fi
-
-                    ver="${ver:-unknown}"
-                fi
-
-                SRV_NAMES+=("$name")
-                SRV_TYPES+=("$stype")
-                SRV_VERSIONS+=("$ver")
-                SRV_PORTS+=("$port")
-                SRV_DIRS+=("$entry_dir")
-                SRV_EXISTS+=(1)
-            done
-        done
-    fi
+    _servers_set_selection "${matches[0]}"
 }
 
 servers_select() {
-    local allow_custom=0 require_mods=0 choice idx
-    local -i i
+    local title="$1" mode="${2:-}" i rc
+    local -a labels=() picks=()
 
-    while (( $# )); do
-        case "$1" in
-            --allow-custom) allow_custom=1 ;;
-            --require-mods) require_mods=1 ;;
-        esac
-        shift
-    done
-
-    SRV_SEL_NAME="" SRV_SEL_TYPE="" SRV_SEL_VERSION="" SRV_SEL_PORT="" SRV_SEL_DIR="" SRV_SEL_CUSTOM=0
-
+    SRV_SEL_NAME="" SRV_SEL_TYPE="" SRV_SEL_VERSION="" SRV_SEL_PORT="" SRV_SEL_DIR=""
     servers_discover
-
-    if (( ${#SRV_DIRS[@]} == 0 )); then
-        if (( allow_custom )); then
-            SRV_SEL_CUSTOM=1
-            return 2
-        fi
-        echo "${C_ERR}No servers found.${C_OFF}"
-        return 1
-    fi
-
-    local -a pick_labels=() pick_kinds=()
-    local -i custom_idx=-1
+    servers_load_sessions
 
     for i in "${!SRV_DIRS[@]}"; do
-        local status=""
-        if (( ! SRV_EXISTS[i] )); then
-            status=" [missing folder]"
-        elif (( require_mods )) && [ "${SRV_TYPES[i]}" != "fabric" ] && [ "${SRV_TYPES[i]}" != "forge" ]; then
-            status=" [no mod support]"
-        fi
-        pick_labels+=("${SRV_NAMES[i]} (${SRV_TYPES[i]} ${SRV_VERSIONS[i]}, :${SRV_PORTS[i]}) -> ${SRV_DIRS[i]}${status}")
-        pick_kinds+=("server")
+        [ "$mode" = mods ] && [[ ! "${SRV_TYPES[i]}" =~ ^(fabric|forge)$ ]] && continue
+        labels+=("${SRV_NAMES[i]} — $(servers_describe "$i")")
+        picks+=("$i")
     done
-
-    if (( allow_custom )); then
-        custom_idx=${#pick_labels[@]}
-        pick_labels+=("Enter a custom server path")
-        pick_kinds+=("custom")
-    fi
-
-    if ! declare -F nav_pick_list >/dev/null 2>&1; then
-        echo "${C_ERR}nav_pick_list is not loaded.${C_OFF}"
+    if [ "$mode" = mods ]; then
+        labels+=("Other folder — type the path of a server kept elsewhere")
+    elif (( ${#picks[@]} == 0 )); then
+        ui_clear
+        display_sub_title "$title"
+        echo ""
+        ui_info "There are no servers yet. Pick Create in the main menu to make one."
+        ui_pause
         return 1
     fi
 
-    if ! nav_pick_list "$(display_sub_title "Open Server")" 10 -- "${pick_labels[@]}"; then
-        return 1
-    fi
-
-    idx=$NAV_PICK_INDEX
-    if [ "${pick_kinds[$idx]}" = "custom" ]; then
-        SRV_SEL_CUSTOM=1
-        return 2
-    fi
-    if (( ! SRV_EXISTS[idx] )); then
-        echo "${C_ERR}Folder not found: ${SRV_DIRS[idx]}${C_OFF}"
-        return 1
-    fi
-    if (( require_mods )) && [ "${SRV_TYPES[idx]}" != "fabric" ] && [ "${SRV_TYPES[idx]}" != "forge" ]; then
-        echo "${C_ERR}'${SRV_NAMES[idx]}' is a ${SRV_TYPES[idx]} server and cannot load mods.${C_OFF}"
-        return 1
-    fi
-
-    SRV_SEL_NAME="${SRV_NAMES[idx]}"
-    SRV_SEL_TYPE="${SRV_TYPES[idx],,}"
-    SRV_SEL_VERSION="${SRV_VERSIONS[idx]}"
-    SRV_SEL_PORT="${SRV_PORTS[idx]}"
-    SRV_SEL_DIR="${SRV_DIRS[idx]}"
-    return 0
+    nav_pick_list "$(display_sub_title "$title")" 15 -- "${labels[@]}" || return 1
+    (( NAV_PICK_INDEX == ${#picks[@]} )) && return 2
+    _servers_set_selection "${picks[NAV_PICK_INDEX]}"
 }
 
 _servers_remove_from_dat() {
-    local target_dir="$1"
-    local servers_dat="data/servers.dat"
-    local target_abs entry_abs tmp_file name stype ver port entry_dir
-
-    [ -f "$servers_dat" ] || return 0
-    target_abs=$(_servers_abs_path "$target_dir")
-    tmp_file=$(mktemp) || return 1
-
-    while IFS=$'\t' read -r name stype ver port entry_dir; do
-        [ -z "$entry_dir" ] && continue
-        entry_abs=$(_servers_abs_path "$entry_dir")
-        if [ "$entry_abs" = "$target_abs" ]; then
-            continue
-        fi
-        printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$stype" "$ver" "$port" "$entry_dir" >> "$tmp_file"
-    done < "$servers_dat"
-
-    mv "$tmp_file" "$servers_dat"
+    local name type ver port dir tmp
+    [ -f "$SERVERS_DAT" ] || return 0
+    tmp=$(mktemp) || return 1
+    while IFS=$'\t' read -r name type ver port dir; do
+        [ -n "$dir" ] && [ "$(realpath -m -- "$dir")" != "$1" ] &&
+            printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$type" "$ver" "$port" "$dir" >> "$tmp"
+    done < "$SERVERS_DAT"
+    cat "$tmp" > "$SERVERS_DAT"
+    rm -f "$tmp"
 }
 
 delete_server_menu() {
-    local target_dir target_name
-
-    clear
+    servers_select "Delete Server" || return 0
+    ui_clear
     display_sub_title "Delete Server"
+    echo ""
 
-    servers_discover
-    if (( ${#SRV_DIRS[@]} == 0 )); then
-        echo "${C_KEY}No servers to delete.${C_OFF}"
-        read -r -p "Press Enter to continue..." _ || return 0
-        clear
+    servers_refresh_state "$SRV_SEL_DIR"
+    if [ "$SRV_STATE" != stopped ]; then
+        ui_err "'$SRV_SEL_NAME' is $SRV_STATE. Stop it before deleting it."
+        ui_pause
         return 0
     fi
 
-    local -a labels=()
-    local i
-    for i in "${!SRV_DIRS[@]}"; do
-        labels+=("${SRV_NAMES[i]} (${SRV_TYPES[i]} ${SRV_VERSIONS[i]}, :${SRV_PORTS[i]}) -> ${SRV_DIRS[i]}")
-    done
-
-    if ! nav_pick_list "$(display_sub_title "Delete Server")" 10 -- "${labels[@]}"; then
-        clear
-        return 0
+    ui_info "This permanently deletes $SRV_SEL_DIR"
+    if nav_confirm_yn "Back it up first?"; then
+        backup_run "$SRV_SEL_DIR" "$SRV_SEL_TYPE" || { ui_err "Nothing was deleted."; ui_pause; return 0; }
     fi
-
-    target_name="${SRV_NAMES[$NAV_PICK_INDEX]}"
-    target_dir="${SRV_DIRS[$NAV_PICK_INDEX]}"
-
-    clear
-    display_sub_title "Delete Server"
-    echo "  ${C_ERR}Target:${C_OFF} $target_name ($target_dir)"
-    if ! nav_confirm_yn "Permanently delete this server folder?"; then
-        echo "Cancelled."
-        read -r -p "Press Enter to continue..." _ || return 0
-        clear
-        return 0
+    ui_ask "Type '$SRV_SEL_NAME' to delete it"
+    if [ "$REPLY" != "$SRV_SEL_NAME" ]; then
+        ui_info "Cancelled, nothing was deleted."
+    elif rm -rf -- "$SRV_SEL_DIR"; then
+        _servers_remove_from_dat "$SRV_SEL_DIR"
+        ui_ok "Deleted '$SRV_SEL_NAME'."
+    else
+        ui_err "Could not delete all of $SRV_SEL_DIR."
     fi
-
-    if [ -d "$target_dir" ]; then
-        rm -rf -- "$target_dir" || {
-            echo "${C_ERR}Failed to delete $target_dir.${C_OFF}"
-            read -r -p "Press Enter to continue..." _ || return 0
-            return 1
-        }
-    fi
-    _servers_remove_from_dat "$target_dir"
-    echo "${C_OK}Deleted '$target_name'.${C_OFF}"
-    read -r -p "Press Enter to continue..." _ || return 0
-    clear
+    ui_pause
 }

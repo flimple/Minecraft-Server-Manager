@@ -1,39 +1,46 @@
 #!/bin/bash
+cd "$(dirname "$(realpath "$0")")" || exit 1
+[ "$(locale charmap 2>/dev/null)" = "UTF-8" ] || export LC_ALL=C.UTF-8
+
+usage() {
+    cat <<TEXT
+Usage: ./serv.sh [command]
+
+  (no command)      open the menu
+  list              list every server and its state
+  start  <server>   start a server in the background
+  stop   <server>   stop a server and wait for it to save
+  backup <server>   back up a server, even while it runs
+  stop-all          stop every running server
+  setup             run the setup again
+
+<server> is a name, or type/name when two servers share a name.
+TEXT
+}
+
+case "${1:-}" in
+    setup) exec bash lib/stp.sh ;;
+    help|-h|--help) usage; exit 0 ;;
+esac
+
+if ! command -v jq >/dev/null 2>&1 || [ "$(jq -r '.setup' data/config.json 2>/dev/null)" != "true" ]; then
+    echo "The app is not set up yet. Run ./serv.sh setup first." >&2
+    exit 1
+fi
+
 source lib/init.sh
 
-SERVERS_STATE_FILE='/dev/shm/mc_server_states/global.dat'
-SERVERS_LOCAL_DATA='data/'
-SERVERS_CREATED_FILE='data/servers.dat'
-if ! file_exists "$SERVERS_CREATED_FILE"; then
-    create_folder "$SERVERS_LOCAL_DATA"
-    create_file "$SERVERS_CREATED_FILE"
-fi
-
-arg1="${1:-false}"
-
-if [ "$arg1" = "setup" ]; then
-    (cd lib && ./stp.sh)
-    exit 0
-fi
-
-if [ ! -d "data/" ]; then
-    echo "The app data folder was not found. Please reinstall."
-    exit 1
-elif [ ! -f "data/config.json" ]; then
-    echo "The app config was not found. Please reinstall."
-    exit 1
-else
-    if ! [ "$(jq -r '.setup' "data/config.json")" = "true" ]; then
-        printf "There seems to be an issue with the config.\nRunning the setup is suggested.\n"
-        exit 1
-    fi
-fi
-
-if [ "$arg1" = "false" ]; then
-    source lib/ui.sh
-    launch_navigation
-    exit 0
-else
-    echo "Argument oriented process."
-    exit 0
-fi
+case "${1:-}" in
+    "") launch_navigation ;;
+    list) servers_print ;;
+    stop-all) servers_stop_all ;;
+    start|stop|backup)
+        servers_find "${2:-}" || exit 1
+        case "$1" in
+            start)  _open_srv_start "$SRV_SEL_DIR" "$SRV_SEL_NAME" "$SRV_SEL_TYPE" "$SRV_SEL_VERSION" "$SRV_SEL_PORT" ;;
+            stop)   _open_srv_stop "$SRV_SEL_DIR" "$SRV_SEL_NAME" ;;
+            backup) backup_run "$SRV_SEL_DIR" "$SRV_SEL_TYPE" ;;
+        esac
+        ;;
+    *) usage >&2; exit 2 ;;
+esac

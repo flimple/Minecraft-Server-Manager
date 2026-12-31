@@ -1,120 +1,23 @@
 {
-    "0" : {
-        "name" : "Main Menu",
-        "buttons" : {
-            "menu" : {
-                "display" : "0. menu",
-                "name" : "Menu button",
-                "description" : "Reveal the main menu.",
-                "abrv" : [ "m", "0" ]
-            },
-            "servers" : {
-                "display" : "1. servers",
-                "name" : "Servers button",
-                "description" : "Go to the servers management tab.",
-                "abrv" : [ "s", "1" ]
-            },
-            "backups" : {
-                "display" : "2. backups",
-                "name" : "Backups button",
-                "description" : "Access the available backups.",
-                "abrv" : [ "b", "2" ]
-            },
-            "options" : {
-                "display" : "3. options",
-                "name" : "Options button",
-                "description" : "Change options about the app appearance or functionalities.",
-                "abrv" : [ "op", "opt", "3" ]
-            },
-            "exit" : {
-                "display" : "4. exit",
-                "name" : "Exit button",
-                "description" : "Close the app.",
-                "abrv" : [ "ex", "cancel", "4" ]
-            },
-            "refresh" : {
-                "display" : "5. refresh",
-                "name" : "Refresh button",
-                "description" : "Refresh the current tab.",
-                "abrv" : [ "r", "5" ]
-            }
-        },
-        "button_pre_load_actions" : ["display_title McSM", "open_box"],
-        "button_post_load_actions" : ["close_box"]
+    "0": {
+        "name": "McSM",
+        "buttons": {
+            "open": { "display": "Servers", "description": "Start, stop and manage your servers." },
+            "create": { "display": "Create", "description": "Set up a new server, ready to start." },
+            "mods": { "display": "Mods", "description": "Search, install and toggle mods from Modrinth." },
+            "backups": { "display": "Backups", "description": "Create and restore backups." },
+            "stop-all": { "display": "Stop all", "description": "Stop every running server." },
+            "delete": { "display": "Delete", "description": "Delete a server." },
+            "options": { "display": "Options", "description": "Change how the app looks." },
+            "exit": { "display": "Exit", "description": "Close the app. Servers keep running." }
+        }
     },
-    "1" : {
-        "name" : "Servers management",
-        "buttons" : {
-            "back" : {
-                "display" : "0. back",
-                "name" : "Go back button",
-                "description" : "Go back to the main menu.",
-                "abrv" : [ "b", "0" ]
-            },
-            "create" : {
-                "display" : "1. create",
-                "name" : "Create server button",
-                "description" : "Create a new server.",
-                "abrv" : [ "c", "1" ]
-            },
-            "open" : {
-                "display" : "2. open",
-                "name" : "Open a server button",
-                "description" : "Open the interface to manage a server.",
-                "abrv" : [ "op", "2" ]
-            },
-            "delete" : {
-                "display" : "3. delete",
-                "name" : "Delete server button",
-                "description" : "Delete a server.",
-                "abrv" : [ "d", "3" ]
-            },
-            "stop-all" : {
-                "display" : "4. stop-all",
-                "name" : "Stop all servers button",
-                "description" : "Stop all the servers that are open.",
-                "abrv" : [ "stp-a", "4" ]
-            },
-            "mods" : {
-                "display" : "5. mods",
-                "name" : "Install mods button",
-                "description" : "Search and install mods from Modrinth.",
-                "abrv" : [ "md", "5" ]
-            }
-        },
-        "button_pre_load_actions" : ["display_sub_title Servers", "open_box"],
-        "button_post_load_actions" : ["close_box"]
-    },
-    "2" : {
-        "name" : "Backups display",
-        "buttons" : {
-            "back" : {
-                "display" : "0. back",
-                "name" : "Go back button",
-                "description" : "Go back to the main menu.",
-                "abrv" : [ "b", "0" ]
-            }
-        },
-        "button_pre_load_actions" : ["display_sub_title Backups", "open_box"],
-        "button_post_load_actions" : ["close_box"]
-    },
-    "3" : {
-        "name" : "Options management",
-        "buttons" : {
-            "back" : {
-                "display" : "0. back",
-                "name" : "Go back button",
-                "description" : "Go back to the main menu.",
-                "abrv" : [ "b", "0" ]
-            },
-            "desc" : {
-                "display" : "1. descriptions",
-                "name" : "Descriptions button",
-                "description" : "Use this button to toggle descriptions.",
-                "abrv" : [ "d", "1", "descriptions" ]
-            }
-        },
-        "button_pre_load_actions" : ["display_sub_title Options", "open_box"],
-        "button_post_load_actions" : ["close_box"]
+    "1": {
+        "name": "Options",
+        "buttons": {
+            "desc": { "display": "Descriptions", "description": "Show or hide these descriptions." },
+            "anim": { "display": "Animations", "description": "Turn animations on or off." },
+            "back": { "display": "Back", "description": "Go back to the main menu." }
+        }
     }
 }

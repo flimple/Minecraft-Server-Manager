@@ -1,3 +1,2 @@
 #!/bin/bash
-cd src
-./serv.sh setup
+cd "$(dirname "$0")" && exec bash src/lib/stp.sh
