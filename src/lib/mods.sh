@@ -2,7 +2,6 @@
 MODRINTH_API="https://api.modrinth.com/v2"
 MODRINTH_AGENT="minecraft-mod-installer/1.0"
 
-# Usage: modrinth_request <api path> [extra curl args]
 modrinth_request() {
     local path="$1"
     shift
@@ -21,7 +20,6 @@ modrinth_search() {
         --data-urlencode "limit=$limit"
 }
 
-# Prints the newest compatible version, preferring stable releases over betas.
 modrinth_best_version() {
     local loader="$1" mc_version="$2" project="$3"
     modrinth_request "project/$project/version" -G \
@@ -30,7 +28,6 @@ modrinth_best_version() {
         jq -ce '(map(select(.version_type == "release")) + .)[0] // empty'
 }
 
-# Prints one version JSON per line: the mod itself, then every required dependency.
 modrinth_resolve() {
     local loader="$1" mc_version="$2" project pinned file_name version
     local queue=("$3 - -")
@@ -69,8 +66,6 @@ modrinth_resolve() {
     done
 }
 
-# Reads a single key/arrow/WASD/Enter event.
-# Echoes: UP | DOWN | ENTER | ESC | CHAR
 _mods_read_key() {
     local key seq
     IFS= read -rsn1 key || { printf 'ESC\n'; return 0; }
@@ -106,8 +101,6 @@ _mods_render_server_box() {
     close_box
 }
 
-# Interactive list selector using arrow keys or WASD + Enter.
-# Sets MOD_PICK_ID, MOD_PICK_TITLE, MOD_PICK_SLUG. Returns 0 on select, 1 on cancel/re-search.
 _mods_pick_result() {
     local results_json="$1" srv_name="$2" loader="$3" mc_version="$4" srv_dir="$5" query="$6" srv_port="$7"
     local -a ids=() titles=() slugs=() descs=()
@@ -174,10 +167,8 @@ _mods_pick_result() {
     done
 }
 
-# Yes/No selector using arrow keys or WASD + Enter (also supports y/n).
-# Returns 0 for Yes, 1 for No.
 _mods_confirm_yn() {
-    local -i choice=0 # 0 = Yes, 1 = No
+    local -i choice=0
     local key
 
     while true; do
@@ -208,7 +199,6 @@ _mods_confirm_yn() {
     done
 }
 
-# Runs in a subshell so that the trap always removes the partial downloads.
 modrinth_install() (
     server_dir="$1" loader="$2" mc_version="$3" project="$4"
     srv_name="${5:-${server_dir##*/}}"
@@ -227,7 +217,6 @@ modrinth_install() (
     tmp_dir=$(mktemp -d "$mods_dir/.msm.XXXXXX") || return 1
     trap 'rm -rf "$tmp_dir"' EXIT
 
-    # Identify installed jars by SHA-512 hash.
     declare -A installed_jar=() installed_date=() installed_ok=() jar_hash=()
     for jar in "$mods_dir"/*.jar; do
         [ -f "$jar" ] || continue
@@ -299,7 +288,6 @@ modrinth_install() (
         return 0
     fi
 
-    # Download and verify SHA-512 before mutating mods/.
     for i in "${!names[@]}"; do
         echo "Downloading ${names[i]}..."
         if ! modrinth_download "${urls[i]}" "$tmp_dir/${names[i]}" ||
@@ -318,7 +306,6 @@ modrinth_install() (
     echo "${C_OK}Installed ${#names[@]} file(s) in $mods_dir. Restart the server to load them.${C_OFF}"
 )
 
-# Formats a mod jar filename into a readable display name and state.
 mods_format_jar_label() {
     local file_name="$1"
     local disabled=0 base name_part ver_part
@@ -331,7 +318,6 @@ mods_format_jar_label() {
     fi
     base="${base%.jar}"
 
-    # Split trailing version segment when present (e.g. fabric-api-0.115.0+1.21.4 -> fabric-api (0.115.0+1.21.4))
     if [[ "$base" =~ ^(.+)-([0-9]+([._+~-][A-Za-z0-9+._~-]+)*)$ ]]; then
         name_part="${BASH_REMATCH[1]}"
         ver_part="${BASH_REMATCH[2]}"
@@ -387,7 +373,6 @@ mods_list_formatted() {
     done
 }
 
-# Interactive browser with Tab switching between Discovery (paged) and Installed mods.
 mods_browser_menu() {
     local results_json="$1" srv_name="$2" loader="$3" mc_version="$4" server_dir="$5" query="$6" srv_port="$7"
     local -a ids=() slugs=() titles=() descs=() installed_files=()
@@ -535,7 +520,6 @@ mods_browser_menu() {
     done
 }
 
-# Usage: install_mods [server_dir] [loader] [mc_version] [server_name] [server_port]
 install_mods() {
     local server_dir="${1:-}" loader="${2:-}" mc_version="${3:-}"
     local srv_name="${4:-}" srv_port="${5:-}"

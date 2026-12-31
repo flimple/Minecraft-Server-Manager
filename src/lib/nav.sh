@@ -1,7 +1,5 @@
 #!/bin/bash
 
-# Reads a single key, arrow sequence, WASD/Vim alias, or Enter.
-# Echoes: UP | DOWN | ENTER | ESC | CHAR
 nav_read_key() {
     local timeout="${1:-0.25}"
     local key rest seq
@@ -35,7 +33,6 @@ nav_read_key() {
             esac
         fi
 
-        # Handle raw/non-standard arrow sequences if split across bytes
         case "$rest" in
             'A') printf 'UP\n'; return 0 ;;
             'B') printf 'DOWN\n'; return 0 ;;
@@ -53,10 +50,6 @@ nav_read_key() {
     esac
 }
 
-# Interactive scrollable list picker.
-# Sets: NAV_PICK_INDEX (0-based), NAV_PICK_VALUE.
-# Returns: 0 on Enter, 1 on Esc/q/empty.
-# Usage: nav_pick_list "Header line" [visible_rows] -- item1 item2 ...
 nav_pick_list() {
     local header="$1"
     local -i visible=10
@@ -136,11 +129,9 @@ nav_pick_list() {
     done
 }
 
-# Yes/No selector using arrows/WASD + Enter (also accepts y/n).
-# Returns: 0 for Yes, 1 for No.
 nav_confirm_yn() {
     local prompt="${1:-Confirm?}"
-    local -i choice=0 # 0 = Yes, 1 = No
+    local -i choice=0
     local key
 
     while true; do

@@ -84,7 +84,6 @@ launch_navigation() {
 
                 while IFS=$'\t' read -r key display desc; do
                     (( cur_desc )) || desc=""
-                    # Strip leading config numbering (e.g. "0. back") so nav_pick_list owns 1..N.
                     display="${display#"${display%%[![:space:]]*}"}"
                     local num_prefix_re='^[0-9]+[.)][[:space:]]*(.*)$'
                     if [[ "$display" =~ $num_prefix_re ]]; then

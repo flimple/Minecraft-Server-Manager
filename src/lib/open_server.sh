@@ -93,13 +93,11 @@ _open_srv_start() {
     local srv_type="${4:-fabric}" srv_version="${5:-}"
     local jar="" session cmd
 
-    # tmux is required for this workflow.
     if ! command -v tmux >/dev/null 2>&1; then
         echo "${C_ERR}tmux is not installed. Install it before starting servers.${C_OFF}"
         return 1
     fi
 
-    # If already running, attach instead of creating another session.
     if tmux has-session -t "$(_open_srv_session_name "$srv_name")" 2>/dev/null; then
         _open_srv_attach "$srv_name"
         return $?
@@ -119,7 +117,6 @@ _open_srv_start() {
     mkdir -p "$srv_dir/logs"
     session=$(_open_srv_session_name "$srv_name")
 
-    # Find the server executable.
     if [ ! -x "$srv_dir/run.sh" ]; then
         jar=$(_open_srv_find_jar "$srv_dir")
 
@@ -134,7 +131,6 @@ _open_srv_start() {
             return 1
         fi
 
-        # Convert the JAR path to an absolute path before the launcher changes directory.
         if [ -n "$jar" ]; then
             jar=$(realpath -e -- "$jar") || {
                 echo "${C_ERR}Could not resolve server JAR: $jar${C_OFF}"
@@ -143,7 +139,6 @@ _open_srv_start() {
         fi
     fi
 
-    # Generate a persistent launcher inside the server directory.
     cat > "$srv_dir/.msm-run.sh" <<'RUNNER'
 #!/usr/bin/env bash
 
@@ -206,7 +201,6 @@ RUNNER
         return 1
     fi
 
-    # Construct the tmux command safely.
     printf -v cmd 'bash .msm-run.sh %q %q' "$ram_mb" "$jar"
 
     if ! tmux new-session -d -s "$session" -c "$srv_dir" "$cmd"; then
@@ -216,12 +210,10 @@ RUNNER
 
     echo "${C_OK}Server session created. Attaching...${C_OFF}"
 
-    # Attach immediately. Ctrl+B followed by D detaches.
     _open_srv_attach "$srv_name"
 }
 
 
-# Attach to an existing server session.
 _open_srv_attach() {
     local srv_name="$1"
     local session
@@ -241,7 +233,6 @@ _open_srv_attach() {
     tmux attach-session -t "$session"
 }
 
-# Display the custom manager log.
 _open_srv_view_log() {
     local srv_dir="$1"
     local log_file="$srv_dir/logs/msm.log"
@@ -271,13 +262,11 @@ _open_srv_stop() {
 
     session=$(_open_srv_session_name "$srv_name")
 
-    # Handle tmux-managed servers.
     if command -v tmux >/dev/null 2>&1 &&
         tmux has-session -t "$session" 2>/dev/null; then
 
         running_file="$srv_dir/.msm.running"
 
-        # Minecraft has already exited; only the tmux shell remains.
         if [ ! -f "$running_file" ]; then
             tmux kill-session -t "$session" 2>/dev/null
             echo "${C_OK}Closed inactive tmux session '$session'.${C_OFF}"
@@ -303,7 +292,6 @@ _open_srv_stop() {
         return 0
     fi
 
-    # Handle legacy screen sessions.
     if command -v screen >/dev/null 2>&1 &&
         screen -ls 2>/dev/null | grep -q "[[:space:]]${session}[[:space:]]"; then
         screen -S "$session" -X stuff "stop$(printf '\r')"
@@ -311,7 +299,6 @@ _open_srv_stop() {
         return 0
     fi
 
-    # Handle legacy PID-managed servers.
     pid_file=$(_open_srv_pid_file "$srv_dir")
     if [ -f "$pid_file" ]; then
         pid=$(< "$pid_file")
@@ -332,7 +319,6 @@ _open_srv_stop() {
 
 
 
-# Stops all running servers across tmux sessions, screen sessions, and .msm.pid files.
 stop_all_servers() {
     local stopped=0
     local session pid_file pid srv_dir root type_dir entry_dir name
@@ -340,7 +326,6 @@ stop_all_servers() {
     clear
     display_sub_title "Stop All Servers"
 
-    # 1. Stop tmux sessions matching msm_*
     if command -v tmux >/dev/null 2>&1; then
         while IFS= read -r session; do
             [ -z "$session" ] && continue
@@ -353,7 +338,6 @@ stop_all_servers() {
                 continue
             fi
 
-            # No running marker means Minecraft has already exited.
             if [ ! -f "$running_file" ]; then
                 tmux kill-session -t "$session" 2>/dev/null
                 echo "${C_OK}Closed inactive tmux session '$session'.${C_OFF}"
@@ -375,7 +359,6 @@ stop_all_servers() {
                 continue
             fi
 
-            # Minecraft has exited; close the tmux session.
             tmux kill-session -t "$session" 2>/dev/null
 
             echo "${C_OK}Stopped '$session' and closed its tmux session.${C_OFF}"
@@ -384,7 +367,6 @@ stop_all_servers() {
         done < <(tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -E '^msm_' || true)
     fi
 
-    # 2. Stop screen sessions matching msm_*
     if command -v screen >/dev/null 2>&1; then
         while IFS= read -r session; do
             [ -z "$session" ] && continue
@@ -394,7 +376,6 @@ stop_all_servers() {
         done < <(screen -ls 2>/dev/null | awk '/\tmsm_/{split($1, a, "."); print a[1]}' | sort -u || true)
     fi
 
-    # 3. Stop PID-tracked servers from discovered servers and servers root
     if declare -F servers_discover >/dev/null 2>&1; then
         servers_discover
         for srv_dir in "${SRV_DIRS[@]:-}"; do
@@ -602,7 +583,6 @@ open_server_menu() {
             "restart"
         )
 
-        # Attach is only available while the tmux session exists.
         if command -v tmux >/dev/null 2>&1 &&
             tmux has-session -t "$(_open_srv_session_name "$srv_name")" 2>/dev/null; then
             menu_actions+=("attach")

@@ -1,6 +1,5 @@
 #!/bin/bash
 
-# Resolves the root folder that holds servers/, backups/, temp/, and data/.
 servers_resolve_root() {
     local configured_root=""
 
@@ -33,9 +32,6 @@ _servers_abs_path() {
     fi
 }
 
-# Populates parallel arrays:
-#   SRV_NAMES, SRV_TYPES, SRV_VERSIONS, SRV_PORTS, SRV_DIRS, SRV_EXISTS
-# Merges data/servers.dat with on-disk folders under <root>/servers/<type>/.
 servers_discover() {
     local servers_dat="data/servers.dat"
     local config_file="lib/server/servers_config.json"
@@ -52,7 +48,6 @@ servers_discover() {
 
     root=$(servers_resolve_root)
 
-    # 1. Load recorded entries from data/servers.dat and prune missing folders
     if [ -s "$servers_dat" ]; then
         local kept_dat="" pruned=0
         while IFS=$'\t' read -r name stype ver port entry_dir; do
@@ -84,7 +79,6 @@ servers_discover() {
         fi
     fi
 
-    # 2. Scan configured server type folders (fabric, forge, vanilla, etc.)
     if [ -f "$config_file" ]; then
         mapfile -t known_types < <(jq -r 'keys[]' "$config_file" 2>/dev/null)
     fi
@@ -108,25 +102,21 @@ servers_discover() {
                     ver=$(jq -r '.version // "unknown"' "$meta_file" 2>/dev/null)
                     port=$(jq -r '.port // 25565' "$meta_file" 2>/dev/null)
                 else
-                    # 1. Port from server.properties
                     if [ -f "$entry_dir/server.properties" ]; then
                         port=$(awk -F= '/^server-port=/{print $2; exit}' "$entry_dir/server.properties")
                         port="${port:-25565}"
                     fi
 
-                    # 2. Detect version from versions/ folder (Vanilla/Fabric 1.18+)
                     if [ -d "$entry_dir/versions" ]; then
                         ver=$(find "$entry_dir/versions" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -n 1)
                     fi
 
-                    # 3. Fallback: read version from latest.log
                     if [ -z "$ver" ] || [ "$ver" = "unknown" ]; then
                         if [ -f "$entry_dir/logs/latest.log" ]; then
                             ver=$(grep -m 1 -oE 'Starting minecraft server version [0-9]+\.[0-9]+(\.[0-9]+)?' "$entry_dir/logs/latest.log" | awk '{print $NF}')
                         fi
                     fi
 
-                    # 4. Auto-detect server jar filename, normalize to server.jar, and fallback version
                     local detected_jar="" detected_path="" target_jar="$entry_dir/server.jar"
                     for candidate_jar in "$target_jar" "$entry_dir/fabric-server-launch.jar" "$entry_dir/run.jar"; do
                         if [ -f "$candidate_jar" ]; then
@@ -163,10 +153,6 @@ servers_discover() {
     fi
 }
 
-# Interactive picker.
-# Usage: servers_select [--allow-custom] [--require-mods]
-# Sets: SRV_SEL_NAME, SRV_SEL_TYPE, SRV_SEL_VERSION, SRV_SEL_PORT, SRV_SEL_DIR, SRV_SEL_CUSTOM
-# Returns: 0 on selection, 1 on cancel/invalid, 2 if user chose custom path.
 servers_select() {
     local allow_custom=0 require_mods=0 choice idx
     local -i i
@@ -243,7 +229,6 @@ servers_select() {
     return 0
 }
 
-# Removes a server entry from data/servers.dat by directory path.
 _servers_remove_from_dat() {
     local target_dir="$1"
     local servers_dat="data/servers.dat"
@@ -265,7 +250,6 @@ _servers_remove_from_dat() {
     mv "$tmp_file" "$servers_dat"
 }
 
-# Interactive menu to delete a server folder and its data/servers.dat entry.
 delete_server_menu() {
     local target_dir target_name
 

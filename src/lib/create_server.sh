@@ -1,6 +1,5 @@
 #!/bin/bash
 
-# Resolves the root directory holding servers/, backups/, temp/, and data/.
 resolve_servers_root() {
     local config_file="lib/server/servers_config.json"
     local configured_root=""
@@ -18,7 +17,6 @@ resolve_servers_root() {
     fi
 }
 
-# Writes a starter server.properties if one does not already exist.
 write_default_properties() {
     local props_file="$1"
     local server_name="$2"
@@ -35,7 +33,6 @@ max-players=20
 EOF
 }
 
-# Interactive menu to create a new server folder, metadata, and starter files.
 create_server_menu() {
     local config_file="lib/server/servers_config.json"
     local servers_root servers_dat
@@ -75,7 +72,6 @@ create_server_menu() {
         return 1
     fi
 
-    # Minecraft version picker (arrows or custom manual input)
     default_version=$(jq -r --arg k "$server_type" '.[$k].latest_version // "26.4.1"' "$config_file")
     local -a candidate_versions=(
         "26.4.1" "26.4" "26.3" "26.2" "26.1.2" "26.1.1" "26.1"
@@ -111,7 +107,6 @@ create_server_menu() {
         return 1
     fi
 
-    # Loader version picker for modded server types
     loader_ver=""
     default_loader=$(jq -r --arg k "$server_type" '.[$k].loader // ""' "$config_file")
     if [ "$server_type" = "fabric" ] || [ "$server_type" = "forge" ]; then
@@ -145,7 +140,6 @@ create_server_menu() {
         return 1
     fi
 
-    # Port picker (arrows or custom manual input)
     local -a port_options=("25565 (default)" "25566" "25567" "25568" "Custom (type manually)")
     local -a port_values=("25565" "25566" "25567" "25568" "__CUSTOM__")
     if ! nav_pick_list "$(printf '%s\n%s' "$header" "Select server port:")" 10 -- "${port_options[@]}"; then
@@ -163,7 +157,6 @@ create_server_menu() {
         return 1
     fi
 
-    # RAM picker (arrows or custom manual input)
     local -a ram_options=("2048 MB (2 GB)" "4096 MB (4 GB, default)" "6144 MB (6 GB)" "8192 MB (8 GB)" "Custom (type manually)")
     local -a ram_values=("2048" "4096" "6144" "8192" "__CUSTOM__")
     if ! nav_pick_list "$(printf '%s\n%s' "$header" "Select RAM allocation:")" 10 -- "${ram_options[@]}"; then
